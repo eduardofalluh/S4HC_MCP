@@ -13,6 +13,7 @@ from typing import Any
 
 from fastmcp import Context, FastMCP
 
+from ..tenants import TenantArg
 from .. import config
 from ..client import S4HCError, odata_str, validate_fields, validate_id
 from ..dependencies import cached, get_client, get_defaults
@@ -68,7 +69,8 @@ def _texts(ctx: Context | None, key: str, service: str, entity_set: str, id_fiel
 def register(mcp: FastMCP) -> None:
 
     @mcp.tool()
-    def list_company_codes(ctx: Context, company_code: str | None = None, controlling_area: str | None = None) -> dict:
+    def list_company_codes(ctx: Context, company_code: str | None = None, controlling_area: str | None = None,
+                           tenant: TenantArg = None) -> dict:
         """Company codes of the tenant (A_CompanyCode in API_JOURNALENTRYITEMBASIC_SRV):
         name, currency, chart of accounts, fiscal year variant, controlling area.
         Call this first to learn which chart of accounts / currency / FYV applies.
@@ -104,6 +106,7 @@ def register(mcp: FastMCP) -> None:
         only_current: bool = True,
         fields: list[str] | None = None,
         top: int = 500,
+        tenant: TenantArg = None,
     ) -> dict:
         """Profit center master with names in the configured language and the
         company codes each profit center is assigned to (company_codes). Filters
@@ -185,6 +188,7 @@ def register(mcp: FastMCP) -> None:
         account_group: str | None = None,
         fields: list[str] | None = None,
         top: int = 2000,
+        tenant: TenantArg = None,
     ) -> dict:
         """G/L accounts in a chart of accounts (A_GLAccountInChartOfAccounts):
         name, type, group, P&L vs balance sheet, functional area. Get the chart

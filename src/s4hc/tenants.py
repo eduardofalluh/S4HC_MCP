@@ -1,0 +1,242 @@
+"""Several clients' S/4HANA Cloud systems behind one connection, picked per call with ``tenant``.
+
+The Claude connector is signed in to once, but a person works on several clients: each
+conversation / project names the one it means (``tenant="lutron"``). Each client's
+system is configured on the server only, from environment variables, never in code:
+
+    S4HC_TENANT_<NAME>_BASE_URL       its API host, https://<tenant>-api.s4hana.cloud.sap
+    S4HC_TENANT_<NAME>_USER           the communication user of its arrangement(s)
+    S4HC_TENANT_<NAME>_PASSWORD       that user's password
+    S4HC_TENANT_<NAME>_ALLOWED_USERS  emails and / or @domains who may use it
+    S4HC_TENANT_<NAME>_ACCESS_FILE    a file of its own in the access site (access_files.py); without it,
+                                      S4HC_ACCESS_FILE, one file for every client with a Client column
+    optional: _LEDGER, _LANGUAGE, _CONTROLLING_AREA (defaults for its calls), and
+              _ALLOWED_COMPANY_CODES / _ALLOWED_COST_CENTERS (the data scope, as S4HC_ALLOWED_*)
+
+<NAME> is the client's short name, as in CALM_MCP (S4HC_TENANT_BAUER_AFS_* is "bauer_afs").
+A field is never filled from another client or from the server's own S4HC_* settings.
+
+Who may open which client:
+* on the Claude connector (connector.py): only a person whose sign-in this server verified,
+  and who is on that client's list or in the access file; a client with neither serves nobody.
+  With no tenant named, the one client a person may use is used; with several, a read answers
+  "choose_tenant" so the user is asked, never guessed for.
+* on a local (stdio) MCP: the user's own machine and configuration, so every client; with no
+  tenant named, the server's own S4HC_BASE_URL as before.
+* on any other HTTP deployment (GenAI Studio): ``tenant`` is refused; nothing changes.
+"""
+
+from __future__ import annotations
+
+import contextvars
+import logging
+import os
+import re
+from dataclasses import dataclass, field
+from typing import Annotated
+
+from pydantic import Field
+
+from . import access_files, config, connector
+from .errors import S4HCError
+
+log = logging.getLogger("s4hc-mcp.tenants")
+
+_URL_VAR = re.compile(r"^S4HC_TENANT_([A-Z0-9_]+)_BASE_URL$")
+
+TENANT_HELP = (
+    "Which client's SAP S/4HANA Cloud to read when this connection serves several, e.g. \"lutron\": take it "
+    "from the project's or conversation's instructions and pass the same one on every call. If the answer is "
+    "\"choose_tenant\", ask the user which of its \"Tenants\" to use; never pick one yourself. Leave it empty "
+    "on a connection for one system.")
+TenantArg = Annotated[str | None, Field(description=TENANT_HELP)]
+
+# The client chosen for the tool call being run, and the verified person running it (set per call by the
+# audit middleware in governance.py, read by dependencies.resolve_connection and the data scope).
+CURRENT: contextvars.ContextVar[Tenant | None] = contextvars.ContextVar("s4hc_tenant", default=None)
+PERSON: contextvars.ContextVar[str] = contextvars.ContextVar("s4hc_person", default="")
+
+
+@dataclass(frozen=True)
+class Tenant:
+    name: str
+    base_url: str
+    user: str
+    password: str = field(repr=False)
+    allowed: tuple[str, ...] = ()
+    access_file: str = ""
+    ledger: str = ""
+    language: str = ""
+    controlling_area: str = ""
+    company_codes: str = ""  # raw allowlists, parsed by governance like S4HC_ALLOWED_*
+    cost_centers: str = ""
+    missing: tuple[str, ...] = ()  # what an admin still has to set, by variable name
+
+
+class TenantChoiceNeeded(S4HCError):
+    """The caller may use several clients and named none: ask the user, never guess."""
+
+    def __init__(self, choices: list[str]) -> None:
+        self.answer = {
+            "status": "choose_tenant",
+            "message": ("This connection serves several clients' SAP S/4HANA Cloud and no tenant was given. Ask "
+                        "the user which one to use, then call again with tenant=<name> and keep it for the rest "
+                        "of the conversation. Never pick one yourself."),
+            "Tenants": choices,
+        }
+        super().__init__(f"{self.answer['message']} Choices: {', '.join(choices)}.", "CHOOSE_TENANT")
+
+
+def norm(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", str(name or "").strip().lower()).strip("_")
+
+
+def _split(value: str) -> tuple[str, ...]:
+    return tuple(a.lower() for a in re.split(r"[\s,;]+", value or "") if a)
+
+
+def configured() -> dict[str, Tenant]:
+    """Every client set on the server, by name."""
+    out: dict[str, Tenant] = {}
+    for var, raw_url in sorted(os.environ.items()):
+        m = _URL_VAR.match(var)
+        if not m or not raw_url.strip():
+            continue
+        prefix = f"S4HC_TENANT_{m.group(1)}_"
+
+        def get(key: str, prefix: str = prefix) -> str:
+            return os.getenv(prefix + key, "").strip()
+
+        missing = []
+        try:
+            base = config.get_base_url(raw_url)
+        except S4HCError:
+            base = ""
+            missing.append(f"{prefix}BASE_URL (a plain https://<tenant>-api.s4hana.cloud.sap address)")
+        user, password = get("USER"), os.getenv(prefix + "PASSWORD", "")
+        missing += [prefix + k for k, v in (("USER", user), ("PASSWORD", password)) if not v]
+        out[m.group(1).lower()] = Tenant(
+            name=m.group(1).lower(), base_url=base, user=user, password=password,
+            allowed=_split(get("ALLOWED_USERS")),
+            access_file=access_files.parse_path(get("ACCESS_FILE") or os.getenv("S4HC_ACCESS_FILE", "")),
+            ledger=get("LEDGER"), language=get("LANGUAGE"), controlling_area=get("CONTROLLING_AREA"),
+            company_codes=get("ALLOWED_COMPANY_CODES"), cost_centers=get("ALLOWED_COST_CENTERS"),
+            missing=tuple(missing))
+    return out
+
+
+def find(name: str, choices) -> Tenant | None:
+    want = norm(name)
+    return next((t for t in choices if t.name == want), None)
+
+
+def allows(tenant: Tenant, email: str) -> bool:
+    """Whether the verified person may use the client: on its list, or in the access file on its row."""
+    return bool(email) and (connector.on_list(email, tenant.allowed)
+                            or access_files.is_listed(email, tenant.access_file, (tenant.name,)))
+
+
+def _request(ctx):
+    try:
+        return ctx.request_context.request  # type: ignore[union-attr]
+    except Exception:  # noqa: BLE001 — no request: a local (stdio) MCP
+        return None
+
+
+def mode(ctx) -> str:
+    """"connector" (the Claude connector, HTTP), "local" (stdio with clients set) or "off"."""
+    request = _request(ctx)
+    if request is not None:
+        return "connector" if connector.on() else "off"
+    return "local" if configured() else "off"
+
+
+def caller_email(ctx) -> str:
+    """The verified person on the connector (their email, lower-case), else ""."""
+    request = _request(ctx)
+    if request is None or not connector.on():
+        return ""
+    person = connector.verified_person(connector.bearer(request.headers))
+    return connector.person_email(person) if person else ""
+
+
+def names_for(ctx) -> list[str]:
+    """The clients this caller may pick with ``tenant``."""
+    m = mode(ctx)
+    if m == "local":
+        return sorted(configured())
+    if m == "connector":
+        email = PERSON.get() or caller_email(ctx)
+        return sorted(t.name for t in configured().values() if allows(t, email))
+    return []
+
+
+def current() -> Tenant | None:
+    return CURRENT.get()
+
+
+def _ready(t: Tenant) -> Tenant:
+    if t.missing:
+        raise S4HCError(f'The SAP S/4HANA Cloud of "{t.name}" is not fully set up on the server: '
+                        f'{", ".join(t.missing)} not set. Tell the connector\'s admins.', "NOT_CONFIGURED")
+    return t
+
+
+def _not_allowed(t: Tenant) -> S4HCError:
+    if t.access_file and not access_files.ready():
+        return S4HCError(f'The SAP S/4HANA Cloud of "{t.name}" lets in the people in the S4 access file, but the '
+                         "server can't read that file yet: ask the connector's admins to set up its Microsoft Graph "
+                         "app and access site (S4HC_GRAPH_*, S4HC_ACCESS_SITE).", "TENANT_NOT_ALLOWED")
+    if t.access_file and (reason := access_files.problem(t.access_file)):
+        return S4HCError(f'The S4 access file couldn\'t be read just now ({reason}). Try again in a minute; if it '
+                         "keeps happening, tell the connector's admins.", "TENANT_NOT_ALLOWED")
+    where = "the S4 access file (its project's PM can add you; access follows within 5 minutes)" \
+        if t.access_file else "its list"
+    return S4HCError(f'You may not use the SAP S/4HANA Cloud of "{t.name}": you are not in {where}. Or ask the '
+                     f"connector's admins (S4HC_TENANT_{t.name.upper()}_ALLOWED_USERS).", "TENANT_NOT_ALLOWED")
+
+
+def select(ctx, name: str | None, ask: bool = True) -> Tenant | None:
+    """The client this call is for, or None (the connection's one system, as before). Raises when the
+    caller may not have it, names one that doesn't exist, or (``ask``) must choose between several."""
+    name = str(name or "").strip()
+    m = mode(ctx)
+    if m == "off":
+        if name:
+            raise S4HCError(f'This connection serves one SAP S/4HANA Cloud and can\'t open "{name}": leave '
+                            "tenant empty.", "NOT_CONFIGURED")
+        return None
+    everyone = configured()
+    if m == "local":
+        if not name:
+            return None
+        t = find(name, everyone.values())
+        if t is None:
+            raise S4HCError(f'No client called "{name}". Clients: {", ".join(sorted(everyone)) or "none"}.',
+                            "UNKNOWN_TENANT")
+        return _ready(t)
+    email = PERSON.get() or caller_email(ctx)
+    if not email:
+        raise S4HCError("Sign in to the SAP S/4HANA Cloud connector first.", "UNAUTHORIZED_SCOPE")
+    mine = [t for t in everyone.values() if allows(t, email)]
+    if not name:
+        if len(mine) == 1:
+            return _ready(mine[0])
+        if mine and ask:
+            raise TenantChoiceNeeded(sorted(t.name for t in mine))
+        if not ask:  # the health check lists what the caller may pick instead
+            return None
+        problems = {access_files.problem(t.access_file) for t in everyone.values() if t.access_file} - {""}
+        if problems:
+            raise S4HCError(f"The S4 access file couldn't be read just now ({sorted(problems)[0]}). Try again in "
+                            "a minute; if it keeps happening, tell the connector's admins.", "NO_TENANT")
+        raise S4HCError("You have no client's SAP S/4HANA Cloud on this connector yet: ask your project's PM to "
+                        "add you to the S4 access file, or the connector's admins.", "NO_TENANT")
+    t = find(name, mine)
+    if t is None:
+        exists = find(name, everyone.values())
+        if exists is not None:
+            raise _not_allowed(exists)
+        raise S4HCError(f'No client called "{name}" on this connector. Yours: '
+                        f'{", ".join(sorted(x.name for x in mine)) or "none"}.', "UNKNOWN_TENANT")
+    return _ready(t)

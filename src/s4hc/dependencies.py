@@ -28,7 +28,7 @@ from typing import Any, Callable
 
 from fastmcp import Context
 
-from . import config
+from . import config, connector, tenants
 from .client import S4HCClient
 from .errors import S4HCError
 
@@ -68,6 +68,10 @@ class Defaults:
 
 
 def get_defaults(ctx: Context | None = None) -> Defaults:
+    t = tenants.current()  # a named client's own defaults, never the server's for another system
+    if t is not None:
+        return Defaults(ledger=(t.ledger or "0L").strip(), language=(t.language or "EN").strip().upper(),
+                        controlling_area=t.controlling_area or None)
     return Defaults(
         ledger=(_header(ctx, HEADER_PREFIX + "ledger") or config.get_default_ledger()).strip(),
         language=(_header(ctx, HEADER_PREFIX + "language") or config.get_language()).strip().upper(),
@@ -81,8 +85,9 @@ class Connection:
     user: str | None
     password: str | None
     cert: str | tuple[str, str] | None
-    source: str  # header | env | oauth2 | destination | principal_propagation | user_token
+    source: str  # header | env | oauth2 | destination | principal_propagation | user_token | tenant
     identity: str = ""  # non-secret identity, for sources whose credential is a token
+    tenant: str = ""  # the client (tenants.py) whose communication user this is
     headers: Callable[[], dict[str, str]] | None = field(default=None, compare=False, repr=False)
     target: Callable[[], Any] | None = field(default=None, compare=False, repr=False)
 
@@ -184,6 +189,9 @@ def resolve_connection(ctx: Context | None = None) -> Connection:
     fetched lazily (Connection.headers / Connection.target) when a client is built."""
     from .inbound_auth import mixed_auth, sap_auth_mode
 
+    chosen = tenants.current()
+    if chosen is not None or connector.on():
+        return _tenant_connection(ctx, chosen)
     mode = sap_auth_mode()
     if mode in ("principal_propagation", "user_token"):
         if not (mixed_auth() and not _has_signed_in_user(ctx)):
@@ -235,6 +243,17 @@ def resolve_connection(ctx: Context | None = None) -> Connection:
     if cert:
         return Connection(url, user, None, cert, "env")
     return Connection(url, user, password, None, "env")
+
+
+def _tenant_connection(ctx: Context | None, chosen: tenants.Tenant | None) -> Connection:
+    """A named client's own communication user (tenants.py). On the Claude connector this is the only way
+    to S/4HANA: never the server's own S4HC_USER, never x-s4hc-* credentials sent with the request."""
+    if any(_header(ctx, HEADER_PREFIX + h) for h in ("base-url", "user", "password")):
+        raise S4HCError("A client's SAP S/4HANA Cloud is opened with its credentials on the server; "
+                        "x-s4hc-base-url / x-s4hc-user / x-s4hc-password are not accepted", "NOT_CONFIGURED")
+    if chosen is None:
+        raise S4HCError("No client's SAP S/4HANA Cloud was chosen for this call: pass tenant", "NO_TENANT")
+    return Connection(chosen.base_url, chosen.user, chosen.password, None, "tenant", tenant=chosen.name)
 
 
 def _target_headers(resolver: Callable[[], Any], base_url: str, proxy_url: str | None) -> Callable[[], dict[str, str]]:
@@ -321,11 +340,11 @@ def rate_limit_key(ctx: Context | None = None) -> tuple[str, bool]:
     except S4HCError:
         return "unresolved", False
     key = conn.fingerprint
-    subject = _signed_in_subject(ctx)
+    subject = _signed_in_subject(ctx) or (f"connector|{tenants.PERSON.get()}" if tenants.PERSON.get() else None)
     if subject:
         key = hmac.new(_FINGERPRINT_KEY, f"{key}\0{subject}".encode(), hashlib.sha256).hexdigest()[:32]
     # Server-configured identities, and users whose token this server verified itself.
-    if conn.source in ("env", "oauth2", "destination", "principal_propagation"):
+    if conn.source in ("env", "oauth2", "destination", "principal_propagation", "tenant"):
         return key, True
     with _lock:
         return key, conn.fingerprint in _verified
@@ -381,7 +400,8 @@ def connection_info(ctx: Context | None = None) -> dict[str, Any]:
             base_url = (f"<per signed-in user, BTP destination {_destination_name()}>"
                         if mode == "principal_propagation" else config.get_base_url(None))
     d = get_defaults(ctx)
-    mcp_auth = ("sap-oauth" if sap_auth_mode() == "user_token" else "oidc" if oidc_enabled()
+    mcp_auth = ("claude-connector" if connector.on() else "sap-oauth" if sap_auth_mode() == "user_token"
+                else "oidc" if oidc_enabled()
                 else "api-key" if os.getenv("S4HC_MCP_API_KEY") else "none")
     per_user = sap_auth_mode() if sap_auth_mode() in ("principal_propagation", "user_token") else None
     per_user_error = None
@@ -390,7 +410,9 @@ def connection_info(ctx: Context | None = None) -> dict[str, Any]:
             _destination_name()
         except S4HCError as exc:
             per_user_error = str(exc)
+    chosen = tenants.current()
     return {
+        "tenant": chosen.name if chosen else None,
         "base_url": base_url,
         "auth_mode": auth_mode,
         "mcp_auth": mcp_auth,

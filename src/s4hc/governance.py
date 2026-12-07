@@ -11,6 +11,7 @@ API Policy v.4.2026a §2.1 / §2.2.2:
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
@@ -19,8 +20,12 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass
 
 from fastmcp import Context
+from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import Middleware, MiddlewareContext
+from fastmcp.tools.base import ToolResult
+from mcp.types import TextContent
 
+from . import tenants
 from .client import S4HCError, validate_id
 
 log = logging.getLogger("s4hc-mcp.audit")
@@ -48,11 +53,15 @@ def _csv(value: str) -> frozenset[str]:
     return frozenset(validate_id(v, "allowlist entry") for v in value.split(",") if v.strip())
 
 
+_TENANT_SCOPE = {"S4HC_ALLOWED_COMPANY_CODES": "company_codes", "S4HC_ALLOWED_COST_CENTERS": "cost_centers"}
+
+
 def _allowlist(ctx: Context | None, header: str, env: str, what: str) -> frozenset[str]:
     """Effective allowlist. The deployment's env list is a ceiling a connection
     header can only narrow; a header that is present but names nothing, or
     names nothing inside the ceiling, is refused rather than read as 'no limit'."""
-    ceiling = _csv(os.getenv(env) or "")
+    chosen = tenants.current()  # a named client's own scope (S4HC_TENANT_<NAME>_ALLOWED_*), never another's
+    ceiling = _csv((getattr(chosen, _TENANT_SCOPE[env]) if chosen else os.getenv(env)) or "")
     raw = _header(ctx, HEADER_PREFIX + header)
     if raw is None:
         return ceiling
@@ -242,41 +251,93 @@ class AuditAndRateLimitMiddleware(Middleware):
             return b
 
     async def on_call_tool(self, context: MiddlewareContext, call_next):
-        from .dependencies import rate_limit_key
+        from .dependencies import caller_identity, rate_limit_key
 
         name = getattr(context.message, "name", "?")
         args = getattr(context.message, "arguments", None) or {}
         scope_args = {k: args[k] for k in SCOPE_ARG_KEYS if k in args and args[k] not in (None, [], "")}
         ctx = context.fastmcp_context
-        from .dependencies import caller_identity
-
-        # caller= is only ever a verified identity (a token's subject). Without one, what a client claims in
-        # a header is logged apart as claimed_caller=, so it can never pass for a checked identity; with one,
-        # the header (personal data) is not logged at all.
-        caller = caller_identity(ctx)
-        claimed = None
-        if caller is None:
-            try:
-                req = ctx.request_context.request  # type: ignore[union-attr]
-                claimed = _claimed(req.headers.get("x-user-email") or req.headers.get("x-s4hc-user"))
-            except Exception:  # noqa: BLE001
-                pass
-        conn, trusted = rate_limit_key(ctx)
-        if trusted:
-            allowed = allow_all(self._bucket(conn), self.global_bucket)
-        else:
-            allowed = allow_all(self.unverified_bucket, self._bucket(conn, self._unverified_buckets))
-        tag = f"conn={conn[:8]} trusted={trusted}" + (f" claimed_caller={claimed}" if claimed else "")
-        if not allowed:
-            log.warning("audit tool=%s caller=%s %s outcome=rate_limited", name, caller, tag)
-            raise S4HCError("Rate limit exceeded for this connection; retry in a minute", "SAP_RATE_LIMITED")
-        t0 = time.monotonic()
+        named = args.get("tenant")
+        tenant = _word(named) if named else "-"
+        # user= is only ever a verified identity: the connector sign-in's email (a corporate address, an
+        # operational reference), or a token's subject. Without one, what a client claims in a header is
+        # logged apart as claimed_caller=, so it can never pass for a checked identity; with one, the header
+        # (personal data) is not logged at all.
+        email = tenants.caller_email(ctx)
+        user, claimed = _audit_user(ctx, email, caller_identity)
+        person = tenants.PERSON.set(email)
+        chosen_token = None
+        tag = "conn=- trusted=False"
+        outcome, t0 = "ok", time.monotonic()
         try:
-            result = await call_next(context)
+            try:
+                chosen = tenants.select(ctx, named, ask=name != "s4hc_health")
+            except tenants.TenantChoiceNeeded as exc:  # a read is answered: the user is asked, never guessed for
+                outcome = "choose_tenant"
+                return ToolResult(content=[TextContent(type="text", text=json.dumps(exc.answer))],
+                                  structured_content=exc.answer)
+            if chosen is not None:
+                tenant = chosen.name
+            chosen_token = tenants.CURRENT.set(chosen)
+            conn, trusted = rate_limit_key(ctx)
+            if trusted:
+                allowed = allow_all(self._bucket(conn), self.global_bucket)
+            else:
+                allowed = allow_all(self.unverified_bucket, self._bucket(conn, self._unverified_buckets))
+            tag = f"conn={conn[:8]} trusted={trusted}"
+            if not allowed:
+                outcome = "rate_limited"
+                raise S4HCError("Rate limit exceeded for this connection; retry in a minute", "SAP_RATE_LIMITED")
+            return await call_next(context)
+        except S4HCError as exc:  # refused before the tool ran: which client, or the rate limit
+            if outcome == "ok":
+                outcome = f"failed ({exc.__class__.__name__})"
+            if isinstance(exc, ToolError):
+                raise
+            raise CallRefused(exc) from exc
         except Exception as exc:
-            log.info("audit tool=%s caller=%s %s args=%s ms=%d outcome=error:%s",
-                     name, caller, tag, scope_args, (time.monotonic() - t0) * 1000, exc.__class__.__name__)
+            if outcome == "ok":
+                outcome = f"failed ({exc.__class__.__name__})"
             raise
-        log.info("audit tool=%s caller=%s %s args=%s ms=%d outcome=ok",
-                 name, caller, tag, scope_args, (time.monotonic() - t0) * 1000)
-        return result
+        finally:
+            try:
+                (log.warning if outcome == "rate_limited" else log.info)(
+                    "AUDIT user=%s tenant=%s tool=%s outcome=%s ms=%d %s%s args=%s", user, tenant, name, outcome,
+                    (time.monotonic() - t0) * 1000, tag, f" claimed_caller={claimed}" if claimed else "", scope_args)
+            except Exception:  # noqa: BLE001 — the audit line never breaks the call
+                log.warning("AUDIT line could not be written")
+            if chosen_token is not None:
+                tenants.CURRENT.reset(chosen_token)
+            tenants.PERSON.reset(person)
+
+
+class CallRefused(ToolError, S4HCError):
+    """An S4HCError raised by the middleware, before the tool runs. FastMCP returns a ToolError to the client as
+    the tool's error; any other exception raised in middleware reaches it as "Internal server error", without
+    the reason or what to do about it. Still an S4HCError, with its code, for everything that catches those."""
+
+    def __init__(self, error: S4HCError) -> None:
+        RuntimeError.__init__(self, str(error))  # already "[CODE] message"
+        self.code, self.retryable, self.log_level = error.code, error.retryable, logging.WARNING
+
+
+def _word(value) -> str:
+    """A short plain label from an argument for the audit line: never free text."""
+    text = str(value or "").strip()
+    return text[:40] if text and all(c.isalnum() or c in "-_ ." for c in text) else "?"
+
+
+def _audit_user(ctx, email: str, caller_identity) -> tuple[str, str | None]:
+    """(user=, claimed_caller=) for the audit line."""
+    request = tenants._request(ctx)
+    if request is None:
+        return "local", None
+    if email:
+        return email, None
+    from . import connector
+    if connector.on():
+        return "not signed in", None
+    caller = caller_identity(ctx)
+    if caller:
+        return caller, None
+    return "not signed in", _claimed(request.headers.get("x-user-email") or request.headers.get("x-s4hc-user"))

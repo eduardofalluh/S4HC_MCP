@@ -5,7 +5,8 @@ import time
 
 from fastmcp import Context, FastMCP
 
-from .. import config
+from ..tenants import TenantArg
+from .. import config, tenants
 from ..client import S4HCError
 from ..dependencies import build_client, connection_info, resolve_connection
 from ..governance import get_scope
@@ -30,16 +31,25 @@ HEALTH_BUDGET_SECONDS = 60
 def register(mcp: FastMCP) -> None:
 
     @mcp.tool()
-    def s4hc_health(ctx: Context, live: bool = False) -> dict:
+    def s4hc_health(ctx: Context, live: bool = False, tenant: TenantArg = None) -> dict:
         """SAP S/4HANA Cloud (Public Edition) connection diagnostic. Reports the
         resolved API host, auth mode (basic / x509 / per-request header),
         defaults and data scope. With live=true it checks every service the
         tools use: $metadata AND a one-row read, because a communication user
         can be allowed to read a service's metadata yet still lack the
         arrangement to read its data. Uses a short timeout and no retries.
-        Never returns data rows.
+        Never returns data rows. On a connection that serves several clients,
+        "tenants" lists the ones you may pick with `tenant`; pass `tenant` to
+        check that one.
         """
-        info = connection_info(ctx)
+        names = tenants.names_for(ctx) if tenants.mode(ctx) != "off" else None
+        if tenants.mode(ctx) == "connector" and tenants.current() is None:
+            return {"status": "choose_tenant" if names else "no_tenant", "tenants": names or [],
+                    "message": ("Pass tenant=<name> to check one of these clients." if names else
+                                "You have no client's SAP S/4HANA Cloud on this connector yet: ask your project's "
+                                "PM to add you to the S4 access file, or the connector's admins.")}
+        extra = {"tenants": names} if names is not None else {}
+        info = {**connection_info(ctx), **extra}
         scope = get_scope(ctx)
         scope_info = {"allowed_company_codes": sorted(scope.company_codes) or "unrestricted",
                       "allowed_cost_centers": sorted(scope.cost_centers) or "unrestricted"}
