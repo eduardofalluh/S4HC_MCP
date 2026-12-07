@@ -26,6 +26,7 @@ import logging
 import os
 import posixpath
 import re
+import threading
 import time
 import zipfile
 from datetime import date, datetime, timedelta, timezone
@@ -55,16 +56,20 @@ _CLIENT_HEADERS = {"client", "tenant"}
 _NOT_NAME = re.compile(r"[^a-z0-9]+")
 
 _lists: dict[tuple[str, str], tuple[float, dict[str, frozenset[str]]]] = {}
-_problems: dict[tuple[str, str], tuple[float, str]] = {}
+_problems: dict[tuple[str, str], tuple[float, str, bool]] = {}  # until, why, whether it may pass by itself
 _site_ids: dict[str, str] = {}
+_loading: dict[tuple[str, str], threading.Lock] = {}  # one read of a file at a time (callers run in threads)
+_loading_guard = threading.Lock()
+WAIT_FOR_LOAD = 3 * graph.TIMEOUT + 5  # a caller waiting for another's read gives up after this
 
 
 class AccessFileError(Exception):
     """Why an access file can't be used. Never names anyone in it."""
 
-    def __init__(self, message: str, retry_after: float = 0.0) -> None:
+    def __init__(self, message: str, retry_after: float = 0.0, transient: bool = False) -> None:
         super().__init__(message)
         self.retry_after = retry_after  # what Microsoft asked for (429 / 503 Retry-After), in seconds
+        self.transient = transient  # an outage that may pass by itself, not a file or permission to fix
 
 
 def parse_path(value: str) -> str:
@@ -104,14 +109,16 @@ def _retry_after(resp: requests.Response) -> float:
 
 def _raise_for(resp: requests.Response, what: str) -> None:
     if resp.status_code in (429, 503):
-        raise AccessFileError(f"Microsoft answered HTTP {resp.status_code} for {what} (busy)", _retry_after(resp))
+        raise AccessFileError(f"Microsoft answered HTTP {resp.status_code} for {what} (busy)", _retry_after(resp),
+                              transient=True)
     if resp.status_code in (401, 403):
         raise AccessFileError(f"Microsoft refused to read {what} (HTTP {resp.status_code}): the Graph app needs "
                               "Sites.Selected, granted read on the access site")
     if resp.status_code == 404:
         raise AccessFileError(f"{what} was not found")
     if resp.status_code >= 300:
-        raise AccessFileError(f"Microsoft answered HTTP {resp.status_code} for {what}")
+        raise AccessFileError(f"Microsoft answered HTTP {resp.status_code} for {what}",
+                              transient=resp.status_code >= 500)
 
 
 def _site_id() -> str:
@@ -163,38 +170,61 @@ def is_listed(email: str, path: str, names=(), own: bool = False) -> bool:
                     "nobody gets in by file")
         return False
     key = (os.getenv("S4HC_ACCESS_SITE", "").strip(), path)
-    now = time.monotonic()
     hit = _lists.get(key)
-    if hit and hit[0] > now:
+    if hit and hit[0] > time.monotonic():
         return _in(hit[1], email, names, own)
-    failed = _problems.get(key)
-    if failed and failed[0] > now:
+    with _loading_guard:
+        lock = _loading.setdefault(key, threading.Lock())
+    if not lock.acquire(timeout=WAIT_FOR_LOAD):  # another caller's read is stuck: don't pile up behind it
         return False
     try:
-        people = _load(path)
-    except Exception as exc:  # noqa: BLE001 — an outage, a refused permission or a broken file: nobody by file
-        reason = str(exc) if isinstance(exc, AccessFileError) else type(exc).__name__
-        log.warning("Couldn't read the access file %s: %s", path, reason)
-        _problems[key] = (now + max(RETRY_AFTER, getattr(exc, "retry_after", 0.0)), reason)
-        return False
-    _problems.pop(key, None)
-    _lists[key] = (now + TTL, people)
+        now = time.monotonic()  # what the read that held the lock left behind
+        hit = _lists.get(key)
+        if hit and hit[0] > now:
+            return _in(hit[1], email, names, own)
+        failed = _problems.get(key)
+        if failed and failed[0] > now:
+            return False
+        try:
+            people = _load(path)
+        except Exception as exc:  # noqa: BLE001 — an outage, a refused permission or a broken file: nobody by file
+            known = isinstance(exc, AccessFileError)
+            reason = str(exc) if known else type(exc).__name__
+            log.warning("Couldn't read the access file %s: %s", path, reason)
+            _problems[key] = (time.monotonic() + max(RETRY_AFTER, getattr(exc, "retry_after", 0.0)), reason,
+                              exc.transient if known else True)  # a timeout or a dropped connection passes
+            return False
+        _problems.pop(key, None)
+        _lists[key] = (time.monotonic() + TTL, people)
+    finally:
+        lock.release()
     if "" in people and not own:
         log.warning("Access file %s has no Client column: as the shared file it lets nobody in (a client's own "
                     "file, S4HC_TENANT_<NAME>_ACCESS_FILE, may leave it out)", path)
     return _in(people, email, names, own)
 
 
-def problem(path: str) -> str:
-    """Why the access file at ``path`` couldn't be read just now ("" when it could, or wasn't tried)."""
+def problem(path: str, transient_only: bool = False) -> str:
+    """Why the access file at ``path`` couldn't be read just now ("" when it could, or wasn't tried). With
+    ``transient_only``, only an outage that may pass by itself (Microsoft busy or down, a timeout), not a
+    missing file or permission, which an admin has to fix."""
     hit = _problems.get((os.getenv("S4HC_ACCESS_SITE", "").strip(), path))
-    return hit[1] if hit and hit[0] > time.monotonic() else ""
+    if not hit or hit[0] <= time.monotonic() or (transient_only and not hit[2]):
+        return ""
+    return hit[1]
 
 
 def reset() -> None:
     _lists.clear()
     _problems.clear()
     _site_ids.clear()
+    _loading.clear()
+
+
+def _plain(name: str) -> str:
+    """A part name from inside a workbook, safe to put in a log line or a message (anyone who can edit the
+    file chooses it): no line breaks or other characters that could forge a log line."""
+    return re.sub(r"[^A-Za-z0-9._/-]", "?", str(name))[:80]
 
 
 # --- reading the workbook (an .xlsx is a zip of XML parts) ---
@@ -231,13 +261,13 @@ def _xml(book: zipfile.ZipFile, name: str) -> ElementTree.Element:
         with book.open(name) as part:
             raw = part.read(MAX_BYTES + 1)
     except KeyError:
-        raise AccessFileError(f"the workbook has no {name}") from None
+        raise AccessFileError(f"the workbook has no {_plain(name)}") from None
     if len(raw) > MAX_BYTES or b"<!DOCTYPE" in raw or b"<!ENTITY" in raw:
         raise AccessFileError("the workbook has a part that is too large or isn't plain XML")
     try:
         return ElementTree.fromstring(raw)
     except ElementTree.ParseError:
-        raise AccessFileError(f"the workbook's {name} isn't readable XML") from None
+        raise AccessFileError(f"the workbook's {_plain(name)} isn't readable XML") from None
 
 
 def _text(node: ElementTree.Element | None) -> str:

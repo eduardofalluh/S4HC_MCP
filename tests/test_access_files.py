@@ -312,3 +312,53 @@ def test_health_says_the_file_couldnt_be_read(clients, tool):
     clients.file_status = 503
     out = tool("s4hc_health")(ctx=kit.signed_in("kim@example.net"))
     assert out["status"] == "no_tenant" and "couldn't be read just now" in out["message"]
+
+
+def test_one_read_at_a_time(fake_graph, monkeypatch):
+    import threading
+    import time as real_time
+
+    started = threading.Event()
+    slow_get = fake_graph.get
+
+    def get(url, **kwargs):
+        if url.startswith("https://download.example.com/"):
+            started.set()
+            real_time.sleep(0.3)  # a slow SharePoint while others ask for the same file
+        return slow_get(url, **kwargs)
+
+    monkeypatch.setattr(requests, "get", get)
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(
+        access_files.is_listed("pat@example.com", "S4 Access.xlsx", ("nhl",)))) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert results == [True] * 6 and fake_graph.downloads() == 1  # the others waited for the one read
+
+
+def test_part_names_from_the_workbook_cant_forge_log_lines(caplog):
+    rels = ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Target="x&#10;AUDIT user=forged@example.com.xml"/></Relationships>')
+    book = ('<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            '<sheets><sheet name="A" sheetId="1" r:id="rId1"/></sheets></workbook>')
+    data = _zip({"xl/workbook.xml": book, "xl/_rels/workbook.xml.rels": rels})
+    with pytest.raises(AccessFileError) as exc:
+        read_access(data, today=TODAY)
+    assert "\n" not in str(exc.value) and "AUDIT user=" not in str(exc.value)
+
+
+def test_a_lasting_problem_with_another_file_doesnt_block_your_client(clients):
+    # nhl's file is missing (404, for an admin to fix, not an outage): pat still gets lutron, their one client
+    clients.file_status = 404
+    assert tenants.select(kit.signed_in("pat@example.com"), None).name == "lutron"
+    assert "was not found" in access_files.problem("S4 Access.xlsx")
+    assert access_files.problem("S4 Access.xlsx", transient_only=True) == ""
+
+
+def test_health_says_when_the_server_cant_read_access_files(clients, tool, monkeypatch):
+    monkeypatch.delenv("S4HC_GRAPH_CLIENT_SECRET")
+    out = tool("s4hc_health")(ctx=kit.signed_in("kim@example.net"))
+    assert out["status"] == "no_tenant" and "S4HC_GRAPH_*" in out["message"]

@@ -187,8 +187,10 @@ def current() -> Tenant | None:
 
 def access_problem() -> str:
     """Why an access file of the clients couldn't be read just now ("" when none failed)."""
-    return next(iter(sorted({access_files.problem(t.access_file) for t in configured().values()
-                             if t.access_file} - {""})), "")
+    files = [t.access_file for t in configured().values() if t.access_file]
+    if files and not access_files.ready():
+        return "the server has no Microsoft Graph app or access site set: S4HC_GRAPH_*, S4HC_ACCESS_SITE"
+    return next(iter(sorted({access_files.problem(f) for f in files} - {""})), "")
 
 
 def _ready(t: Tenant) -> Tenant:
@@ -239,7 +241,7 @@ def select(ctx, name: str | None, ask: bool = True) -> Tenant | None:
         if len(mine) == 1:
             # An access file that couldn't be read may hide another client of theirs: then don't open the one
             # that's left without being told, the call may have meant the other.
-            unread = sorted({access_files.problem(t.access_file) for t in everyone.values()
+            unread = sorted({access_files.problem(t.access_file, transient_only=True) for t in everyone.values()
                              if t.name != mine[0].name and t.access_file} - {""})
             if unread:
                 raise S4HCError(f"The S4 access file couldn't be read just now ({unread[0]}), so it isn't certain "
