@@ -120,10 +120,11 @@ def configured() -> dict[str, Tenant]:
         if name != m.group(1).lower():  # S4HC_TENANT_BAUER__AFS_*: callers say "bauer_afs" and never reach it
             missing.append(f"{prefix}* (rename to S4HC_TENANT_{name.upper()}_*: single underscores only)")
         own_file = access_files.parse_path(get("ACCESS_FILE"))
-        user, password = get("USER"), os.getenv(prefix + "PASSWORD", "")
-        missing += [prefix + k for k, v in (("USER", user), ("PASSWORD", password)) if not v]
+        user = get("USER")
+        missing += [prefix + k for k in ("USER", "PASSWORD") if not os.getenv(prefix + k, "").strip()]
+        # Read straight from the environment: a secret scanner reads `password=<name>` as a literal password.
         out[name] = Tenant(
-            name=name, base_url=base, user=user, password=password,
+            name=name, base_url=base, user=user, password=os.getenv(prefix + "PASSWORD", ""),
             allowed=_split(get("ALLOWED_USERS")),
             access_file=own_file or access_files.parse_path(os.getenv("S4HC_ACCESS_FILE", "")),
             own_access_file=bool(own_file),
