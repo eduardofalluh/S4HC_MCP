@@ -62,6 +62,10 @@ _site_ids: dict[str, str] = {}
 class AccessFileError(Exception):
     """Why an access file can't be used. Never names anyone in it."""
 
+    def __init__(self, message: str, retry_after: float = 0.0) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after  # what Microsoft asked for (429 / 503 Retry-After), in seconds
+
 
 def parse_path(value: str) -> str:
     """The file's path in the access site's library (``S4 Access.xlsx``, ``lutron/S4 Access.xlsx``), or ""."""
@@ -91,7 +95,16 @@ def ready() -> bool:
     return graph.ready() and _site() is not None
 
 
+def _retry_after(resp: requests.Response) -> float:
+    try:
+        return min(max(float(resp.headers.get("Retry-After", "0")), 0.0), 600.0)
+    except (TypeError, ValueError, AttributeError):
+        return 0.0
+
+
 def _raise_for(resp: requests.Response, what: str) -> None:
+    if resp.status_code in (429, 503):
+        raise AccessFileError(f"Microsoft answered HTTP {resp.status_code} for {what} (busy)", _retry_after(resp))
     if resp.status_code in (401, 403):
         raise AccessFileError(f"Microsoft refused to read {what} (HTTP {resp.status_code}): the Graph app needs "
                               "Sites.Selected, granted read on the access site")
@@ -132,15 +145,16 @@ def client_name(value: str) -> str:
     return _NOT_NAME.sub("_", str(value).strip().lower()).strip("_")
 
 
-def _in(people: dict[str, frozenset[str]], email: str, names) -> bool:
-    if "" in people:  # a file without a Client column: everyone in it
-        return email in people[""]
+def _in(people: dict[str, frozenset[str]], email: str, names, own: bool) -> bool:
+    if "" in people:  # no Client column: everyone in it, but only in a client's own file
+        return own and email in people[""]
     return any(email in people.get(client_name(n), ()) for n in names if n)
 
 
-def is_listed(email: str, path: str, names=()) -> bool:
+def is_listed(email: str, path: str, names=(), own: bool = False) -> bool:
     """Whether the verified person is in the access file at ``path``, on a row for the client called one of
-    ``names`` when the file has a Client column. Fails closed."""
+    ``names``. A file without a Client column counts only as a client's ``own`` file: the shared one
+    (S4HC_ACCESS_FILE) must name the client on every row, or it would open every client. Fails closed."""
     email = (email or "").strip().lower()
     if not path or not graph.EMAIL.match(email):
         return False
@@ -152,7 +166,7 @@ def is_listed(email: str, path: str, names=()) -> bool:
     now = time.monotonic()
     hit = _lists.get(key)
     if hit and hit[0] > now:
-        return _in(hit[1], email, names)
+        return _in(hit[1], email, names, own)
     failed = _problems.get(key)
     if failed and failed[0] > now:
         return False
@@ -161,11 +175,14 @@ def is_listed(email: str, path: str, names=()) -> bool:
     except Exception as exc:  # noqa: BLE001 — an outage, a refused permission or a broken file: nobody by file
         reason = str(exc) if isinstance(exc, AccessFileError) else type(exc).__name__
         log.warning("Couldn't read the access file %s: %s", path, reason)
-        _problems[key] = (now + RETRY_AFTER, reason)
+        _problems[key] = (now + max(RETRY_AFTER, getattr(exc, "retry_after", 0.0)), reason)
         return False
     _problems.pop(key, None)
     _lists[key] = (now + TTL, people)
-    return _in(people, email, names)
+    if "" in people and not own:
+        log.warning("Access file %s has no Client column: as the shared file it lets nobody in (a client's own "
+                    "file, S4HC_TENANT_<NAME>_ACCESS_FILE, may leave it out)", path)
+    return _in(people, email, names, own)
 
 
 def problem(path: str) -> str:

@@ -90,8 +90,8 @@ def test_paths_in_the_library_only(value, path):
 # ------------------------------------------------------------ through Microsoft Graph
 
 class Resp:
-    def __init__(self, status=200, body=None, content=b""):
-        self.status_code, self._body, self.content = status, body, content
+    def __init__(self, status=200, body=None, content=b"", headers=None):
+        self.status_code, self._body, self.content, self.headers = status, body, content, headers or {}
 
     def json(self):
         return self._body
@@ -106,7 +106,7 @@ class FakeGraph:
 
     def __init__(self, data: bytes) -> None:
         self.data, self.gets, self.posts = data, [], []
-        self.file_status = 200
+        self.file_status, self.headers = 200, {}
 
     def get(self, url, **kwargs):
         self.gets.append((url, kwargs))
@@ -114,7 +114,8 @@ class FakeGraph:
             return Resp(body={"id": "contoso.sharepoint.com,site-1,web-1"})
         if url.startswith(f"{graph.GRAPH}/sites/contoso.sharepoint.com,site-1,web-1/drive/root:/"):
             return Resp(self.file_status, {"file": {}, "size": len(self.data),
-                                           "@microsoft.graph.downloadUrl": "https://download.example.com/f?t=1"})
+                                           "@microsoft.graph.downloadUrl": "https://download.example.com/f?t=1"},
+                        headers=self.headers)
         if url == "https://download.example.com/f?t=1":
             return Resp(content=self.data)
         raise AssertionError(f"unexpected GET {url}")
@@ -270,3 +271,44 @@ def test_a_file_without_a_graph_app_says_so(clients, monkeypatch):
     with pytest.raises(S4HCError, match="TENANT_NOT_ALLOWED") as exc:
         tenants.select(kit.signed_in("sam@example.org"), "nhl")
     assert "S4HC_GRAPH_*" in str(exc.value)
+
+
+def test_the_shared_file_must_name_the_client_on_each_row(fake_graph, caplog):
+    fake_graph.data = kit.workbook([["Email"], ["pat@example.com"]])
+    assert not access_files.is_listed("pat@example.com", "S4 Access.xlsx", ("nhl",))  # would open every client
+    assert "no Client column" in caplog.text and "pat@example.com" not in caplog.text
+    assert access_files.is_listed("pat@example.com", "S4 Access.xlsx", ("nhl",), own=True)  # a client's own file
+
+
+def test_microsoft_asking_to_wait_is_honoured(fake_graph):
+    fake_graph.file_status, fake_graph.headers = 429, {"Retry-After": "300"}
+    assert not access_files.is_listed("pat@example.com", "S4 Access.xlsx", ("nhl",))
+    assert "busy" in access_files.problem("S4 Access.xlsx")
+    fake_graph.file_status = 200
+    asked = len(fake_graph.gets)
+    fake_graph.clock[0] += access_files.RETRY_AFTER + 1
+    assert not access_files.is_listed("pat@example.com", "S4 Access.xlsx", ("nhl",))
+    assert len(fake_graph.gets) == asked  # still waiting, as Microsoft asked
+    fake_graph.clock[0] += 300
+    assert access_files.is_listed("pat@example.com", "S4 Access.xlsx", ("nhl",))
+
+
+def test_a_shared_file_without_clients_opens_nothing(clients):
+    clients.data = kit.workbook([["Email"], ["kim@example.net"]])
+    with pytest.raises(S4HCError, match="NO_TENANT"):
+        tenants.select(kit.signed_in("kim@example.net"), None)
+
+
+def test_no_silent_switch_when_the_file_cant_be_read(clients):
+    # pat: lutron by its list, nhl by the file. With the file down, a call without tenant isn't sent to lutron.
+    clients.file_status = 503
+    with pytest.raises(S4HCError, match="CHOOSE_TENANT") as exc:
+        tenants.select(kit.signed_in("pat@example.com"), None)
+    assert "couldn't be read just now" in str(exc.value)
+    assert tenants.select(kit.signed_in("pat@example.com"), "lutron").name == "lutron"  # named: fine
+
+
+def test_health_says_the_file_couldnt_be_read(clients, tool):
+    clients.file_status = 503
+    out = tool("s4hc_health")(ctx=kit.signed_in("kim@example.net"))
+    assert out["status"] == "no_tenant" and "couldn't be read just now" in out["message"]

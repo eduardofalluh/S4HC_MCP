@@ -206,7 +206,7 @@ for 5 minutes, then re-checked outside that budget, one check per token at a tim
 running or SAP does not answer (retried after 30 s), the token stays valid for up to 10 minutes after SAP
 last confirmed it. Only SAP refusing it revokes it. Each token is its own MCP session principal, so a
 session opened by one user cannot be used with another user's token. S/4HANA tokens are opaque, so this
-server cannot read the user's name (the audit log shows `caller=sap-token:<hash>`); S/4HANA's own logs show
+server cannot read the user's name (the audit log shows `user=sap-token:<hash>`); S/4HANA's own logs show
 it. Cannot be combined with OIDC.
 
 **Set up on S/4HANA Cloud** (as done on the Syntax Gamma tenant, 2026-11-05; needs an administrator with

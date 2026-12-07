@@ -176,7 +176,8 @@ def _connector_check(own: dict) -> None:
             log.warning("Client %s has an access file, but S4HC_GRAPH_* / S4HC_ACCESS_SITE are not set: nobody "
                         "gets in by file", t.name)
     unused = [k for k in ("S4HC_BASE_URL", "S4HC_USER", "S4HC_PASSWORD", "S4HC_CLIENT_CERT_PEM", "S4HC_CLIENT_CERT",
-                          "S4HC_MCP_API_KEY") if os.getenv(k)]
+                          "S4HC_MCP_API_KEY", "S4HC_ALLOWED_COMPANY_CODES", "S4HC_ALLOWED_COST_CENTERS")
+              if os.getenv(k)]
     if unused:
         log.warning("Not used on the Claude connector: %s (each client is S4HC_TENANT_<NAME>_*)", ", ".join(unused))
 

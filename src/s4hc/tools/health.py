@@ -44,10 +44,17 @@ def register(mcp: FastMCP) -> None:
         """
         names = tenants.names_for(ctx) if tenants.mode(ctx) != "off" else None
         if tenants.mode(ctx) == "connector" and tenants.current() is None:
+            problem = tenants.access_problem()
+            if names:
+                message = "Pass tenant=<name> to check one of these clients."
+            elif problem:
+                message = (f"The S4 access file couldn't be read just now ({problem}). Try again in a minute; if it "
+                           "keeps happening, tell the connector's admins.")
+            else:
+                message = ("You have no client's SAP S/4HANA Cloud on this connector yet: ask your project's PM to "
+                           "add you to the S4 access file, or the connector's admins.")
             return {"status": "choose_tenant" if names else "no_tenant", "tenants": names or [],
-                    "message": ("Pass tenant=<name> to check one of these clients." if names else
-                                "You have no client's SAP S/4HANA Cloud on this connector yet: ask your project's "
-                                "PM to add you to the S4 access file, or the connector's admins.")}
+                    "message": message}
         extra = {"tenants": names} if names is not None else {}
         info = {**connection_info(ctx), **extra}
         scope = get_scope(ctx)

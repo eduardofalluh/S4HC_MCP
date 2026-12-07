@@ -265,3 +265,63 @@ def test_health_lists_your_clients_instead_of_asking(tool):
                             lambda c, fn=tool("s4hc_health"): fn(ctx=c))
     assert out["status"] == "configured" and out["tenant"] == "lutron" and "lutron" in out["tenants"]
     assert PW["lutron"] not in str(out)
+
+
+def test_the_connector_is_never_local():
+    ctx = kit.Ctx(http=False)  # a call that reached the tools without an HTTP request
+    assert tenants.mode(ctx) == "connector" and tenants.names_for(ctx) == []
+    with pytest.raises(S4HCError, match="UNAUTHORIZED_SCOPE"):
+        tenants.select(ctx, "lutron")
+
+
+def test_sign_in_and_access_checks_run_off_the_event_loop(monkeypatch):
+    import threading
+
+    loop_thread, seen = threading.get_ident(), {}
+    real_email, real_select = tenants.caller_email, tenants.select
+
+    def email(ctx):
+        seen["email"] = threading.get_ident()
+        return real_email(ctx)
+
+    def select(ctx, name, ask=True):
+        seen["select"], seen["person"] = threading.get_ident(), tenants.PERSON.get()
+        return real_select(ctx, name, ask=ask)
+
+    monkeypatch.setattr(tenants, "caller_email", email)
+    monkeypatch.setattr(tenants, "select", select)
+    run_middleware(kit.signed_in("pat@example.com"), "list_company_codes", {"tenant": "nhl"})
+    assert seen["email"] != loop_thread and seen["select"] != loop_thread
+    assert seen["person"] == "pat@example.com"  # the verified person reaches the worker thread
+
+
+def test_startup_says_what_isnt_set_up(monkeypatch, caplog):
+    import server
+
+    caplog.set_level(logging.INFO, logger="s4hc-mcp")
+    monkeypatch.setenv("S4HC_TENANT_NHL_PASSWORD", "")
+    monkeypatch.setenv("S4HC_TENANT_LUTRON_ACCESS_FILE", "lutron/S4 Access.xlsx")  # and no Graph app
+    monkeypatch.setenv("S4HC_ALLOWED_COST_CENTERS", "CC100")  # each client has its own scope here
+    server._connector_check(connector.signin())  # conftest leaves S4HC_BASE_URL / USER / PASSWORD set
+    assert "Claude connector sign-in: https://s4-test.authentication.example.com" in caplog.text
+    assert "Client nhl is not fully set up: S4HC_TENANT_NHL_PASSWORD not set" in caplog.text
+    assert "Client lutron has an access file, but S4HC_GRAPH_* / S4HC_ACCESS_SITE are not set" in caplog.text
+    assert "Not used on the Claude connector: S4HC_BASE_URL, S4HC_USER, S4HC_PASSWORD" in caplog.text
+    assert "S4HC_ALLOWED_COST_CENTERS" in caplog.text
+    assert PW["lutron"] not in caplog.text
+
+
+def test_a_misnamed_client_says_how_to_name_it(monkeypatch):
+    kit.tenant_env(monkeypatch, "bauer__afs", "comm_bauer", PW["bauer_afs"], allowed="@example.com")
+    with pytest.raises(S4HCError, match="NOT_CONFIGURED") as exc:
+        tenants.select(kit.signed_in("kim@example.com"), "bauer_afs")
+    assert "rename to S4HC_TENANT_BAUER_AFS_*" in str(exc.value)
+
+
+def test_calls_naming_no_client_are_limited_per_person():
+    ctx = kit.signed_in("pat@example.com")
+    with in_call(None, "pat@example.com"):
+        pat = dependencies.rate_limit_key(ctx)
+    with in_call(None, "kim@example.com"):
+        kim = dependencies.rate_limit_key(ctx)
+    assert pat[1] and kim[1] and pat[0] != kim[0] and "unresolved" not in (pat[0], kim[0])

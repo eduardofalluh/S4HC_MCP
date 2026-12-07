@@ -253,3 +253,11 @@ def test_refuses_to_start_without_its_signin(tmp_path, services):
     proc, log, _ = _start(tmp_path, {**CONNECTOR_ENV, "VCAP_SERVICES": services}, _free_port())
     assert proc.wait(timeout=20) == 1
     assert "Not starting: S4HC_SIGNIN_INSTANCE is s4-mcp-claude-auth" in open(log).read()
+
+
+def test_refuses_to_start_with_another_signin_too(tmp_path):
+    oidc = {"S4HC_OIDC_ISSUER": "https://idp.example.com", "S4HC_OIDC_AUDIENCE": "s4-mcp",
+            "S4HC_OIDC_JWKS_URI": "https://idp.example.com/jwks", "S4HC_PUBLIC_URL": f"https://{kit.ROUTE}"}
+    proc, log, _ = _start(tmp_path, {**CONNECTOR_ENV, **oidc}, _free_port())
+    assert proc.wait(timeout=20) == 2
+    assert "can't be combined with" in open(log).read()

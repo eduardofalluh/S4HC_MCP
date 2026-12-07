@@ -78,10 +78,11 @@ to know").
    To let the whole company in without adding anyone: set the app variable `S4HC_CONNECTOR_USERS` =
    `@syntax.com` and restart. Anyone signing in with such an email through the company login then gets in
    without the role. SAP's public login (the Default identity provider) never does, since anyone can
-   register an account there. Which clients each person may open is still steps 5 and 8.
+   register an account there. Any other identity provider the subaccount trusts counts as a company login,
+   so keep that list to the company's own. Which clients each person may open is still steps 5 and 8.
 
-7. **The connector's client ID and secret, for Ken.** Do this with Ken on a screen share, so the secret goes
-   straight into the connector dialog and nowhere else.
+7. **The connector's client ID and secret, for the Claude organization admin.** Do this with them on a screen
+   share, so the secret goes straight into the connector dialog and nowhere else.
    - Service instance `s4-mcp-claude-auth` → **Service Keys** → Create.
    - Name `claude-connector`, parameters JSON: `{"credential-type": "binding-secret"}`. Create, then View:
      `clientid` and `clientsecret`.
@@ -96,10 +97,12 @@ to know").
      site's address, e.g. `https://<company>.sharepoint.com/sites/SAPCloudALMAccess`.
    - Changes to the file apply within 5 minutes. When it can't be read, nobody gets in by it, people are
      told so, it's tried again after a minute, and the log says why (never anyone's name).
+   - The shared file needs the Client column: without it, it lets nobody in (it would otherwise open every
+     client to everyone in it).
    - One file per client instead: `S4HC_TENANT_<NAME>_ACCESS_FILE` = `lutron/S4 Access.xlsx` (no Client
      column needed); it wins over `S4HC_ACCESS_FILE` for that client.
 
-9. **Ken adds the connector:** claude.ai → Organization settings → Connectors → Add → Custom → Web.
+9. **The Claude organization admin adds the connector:** claude.ai → Organization settings → Connectors → Add → Custom → Web.
    - Name: SAP S/4HANA Cloud. URL: `https://<route>/mcp`.
    - Advanced settings: OAuth Client ID and Client Secret from step 7.
    - These sign-in settings can't be edited later. To change them, remove the connector and add it again.

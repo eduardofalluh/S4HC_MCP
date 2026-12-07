@@ -71,6 +71,7 @@ class Tenant:
     company_codes: str = ""  # raw allowlists, parsed by governance like S4HC_ALLOWED_*
     cost_centers: str = ""
     missing: tuple[str, ...] = ()  # what an admin still has to set, by variable name
+    own_access_file: bool = False  # access_file is S4HC_TENANT_<NAME>_ACCESS_FILE, not the shared one
 
 
 class TenantChoiceNeeded(S4HCError):
@@ -113,12 +114,19 @@ def configured() -> dict[str, Tenant]:
         except S4HCError:
             base = ""
             missing.append(f"{prefix}BASE_URL (a plain https://<tenant>-api.s4hana.cloud.sap address)")
+        name = norm(m.group(1))
+        if not name:
+            continue
+        if name != m.group(1).lower():  # S4HC_TENANT_BAUER__AFS_*: callers say "bauer_afs" and never reach it
+            missing.append(f"{prefix}* (rename to S4HC_TENANT_{name.upper()}_*: single underscores only)")
+        own_file = access_files.parse_path(get("ACCESS_FILE"))
         user, password = get("USER"), os.getenv(prefix + "PASSWORD", "")
         missing += [prefix + k for k, v in (("USER", user), ("PASSWORD", password)) if not v]
-        out[m.group(1).lower()] = Tenant(
-            name=m.group(1).lower(), base_url=base, user=user, password=password,
+        out[name] = Tenant(
+            name=name, base_url=base, user=user, password=password,
             allowed=_split(get("ALLOWED_USERS")),
-            access_file=access_files.parse_path(get("ACCESS_FILE") or os.getenv("S4HC_ACCESS_FILE", "")),
+            access_file=own_file or access_files.parse_path(os.getenv("S4HC_ACCESS_FILE", "")),
+            own_access_file=bool(own_file),
             ledger=get("LEDGER"), language=get("LANGUAGE"), controlling_area=get("CONTROLLING_AREA"),
             company_codes=get("ALLOWED_COMPANY_CODES"), cost_centers=get("ALLOWED_COST_CENTERS"),
             missing=tuple(missing))
@@ -132,8 +140,8 @@ def find(name: str, choices) -> Tenant | None:
 
 def allows(tenant: Tenant, email: str) -> bool:
     """Whether the verified person may use the client: on its list, or in the access file on its row."""
-    return bool(email) and (connector.on_list(email, tenant.allowed)
-                            or access_files.is_listed(email, tenant.access_file, (tenant.name,)))
+    return bool(email) and (connector.on_list(email, tenant.allowed) or access_files.is_listed(
+        email, tenant.access_file, (tenant.name,), own=tenant.own_access_file))
 
 
 def _request(ctx):
@@ -144,10 +152,12 @@ def _request(ctx):
 
 
 def mode(ctx) -> str:
-    """"connector" (the Claude connector, HTTP), "local" (stdio with clients set) or "off"."""
-    request = _request(ctx)
-    if request is not None:
-        return "connector" if connector.on() else "off"
+    """"connector" (the Claude connector), "local" (stdio with clients set) or "off". On the connector it is
+    always "connector", with or without a request: nothing there opens a client without a verified person."""
+    if connector.on():
+        return "connector"
+    if _request(ctx) is not None:
+        return "off"
     return "local" if configured() else "off"
 
 
@@ -173,6 +183,12 @@ def names_for(ctx) -> list[str]:
 
 def current() -> Tenant | None:
     return CURRENT.get()
+
+
+def access_problem() -> str:
+    """Why an access file of the clients couldn't be read just now ("" when none failed)."""
+    return next(iter(sorted({access_files.problem(t.access_file) for t in configured().values()
+                             if t.access_file} - {""})), "")
 
 
 def _ready(t: Tenant) -> Tenant:
@@ -221,6 +237,14 @@ def select(ctx, name: str | None, ask: bool = True) -> Tenant | None:
     mine = [t for t in everyone.values() if allows(t, email)]
     if not name:
         if len(mine) == 1:
+            # An access file that couldn't be read may hide another client of theirs: then don't open the one
+            # that's left without being told, the call may have meant the other.
+            unread = sorted({access_files.problem(t.access_file) for t in everyone.values()
+                             if t.name != mine[0].name and t.access_file} - {""})
+            if unread:
+                raise S4HCError(f"The S4 access file couldn't be read just now ({unread[0]}), so it isn't certain "
+                                "which clients you may use: call again with tenant=<the client>, or try again in a "
+                                "minute.", "CHOOSE_TENANT")
             return _ready(mine[0])
         if mine and ask:
             raise TenantChoiceNeeded(sorted(t.name for t in mine))

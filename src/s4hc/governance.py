@@ -11,6 +11,7 @@ API Policy v.4.2026a §2.1 / §2.2.2:
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
@@ -19,6 +20,7 @@ import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass
 
+import anyio
 from fastmcp import Context
 from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import Middleware, MiddlewareContext
@@ -263,7 +265,9 @@ class AuditAndRateLimitMiddleware(Middleware):
         # operational reference), or a token's subject. Without one, what a client claims in a header is
         # logged apart as claimed_caller=, so it can never pass for a checked identity; with one, the header
         # (personal data) is not logged at all.
-        email = tenants.caller_email(ctx)
+        # Off the event loop: checking the sign-in may fetch its keys, and choosing the client may read the
+        # access file through Microsoft Graph; a slow answer must not stall every other caller.
+        email = await anyio.to_thread.run_sync(tenants.caller_email, ctx)
         user, claimed = _audit_user(ctx, email, caller_identity)
         person = tenants.PERSON.set(email)
         chosen_token = None
@@ -271,7 +275,8 @@ class AuditAndRateLimitMiddleware(Middleware):
         outcome, t0 = "ok", time.monotonic()
         try:
             try:
-                chosen = tenants.select(ctx, named, ask=name != "s4hc_health")
+                chosen = await anyio.to_thread.run_sync(
+                    functools.partial(tenants.select, ctx, named, ask=name != "s4hc_health"))
             except tenants.TenantChoiceNeeded as exc:  # a read is answered: the user is asked, never guessed for
                 outcome = "choose_tenant"
                 return ToolResult(content=[TextContent(type="text", text=json.dumps(exc.answer))],

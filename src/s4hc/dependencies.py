@@ -338,6 +338,9 @@ def rate_limit_key(ctx: Context | None = None) -> tuple[str, bool]:
     try:
         conn = resolve_connection(ctx)
     except S4HCError:
+        if tenants.PERSON.get():  # on the connector, a verified person's call that names no client (health)
+            return hmac.new(_FINGERPRINT_KEY, f"connector-person\0{tenants.PERSON.get()}".encode(),
+                            hashlib.sha256).hexdigest()[:32], True
         return "unresolved", False
     key = conn.fingerprint
     subject = _signed_in_subject(ctx) or (f"connector|{tenants.PERSON.get()}" if tenants.PERSON.get() else None)

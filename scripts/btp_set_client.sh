@@ -7,7 +7,7 @@
 # The password is typed at a hidden prompt: never into a chat, a file or your shell history.
 set -euo pipefail
 APP="${S4_MCP_APP:-syntax-s4-mcp}"
-FIELDS="BASE_URL USER PASSWORD ALLOWED_USERS ACCESS_FILE ALLOWED_COMPANY_CODES"
+FIELDS="BASE_URL USER PASSWORD ALLOWED_USERS ACCESS_FILE ALLOWED_COMPANY_CODES ALLOWED_COST_CENTERS LEDGER LANGUAGE CONTROLLING_AREA"
 
 upper() { printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_'; }
 check_name() { [[ "$1" =~ ^[A-Z0-9][A-Z0-9_]{1,39}$ ]] || { echo "Name: letters, digits and _ only, as in CALM (e.g. lutron, bauer_afs)."; exit 1; }; }
@@ -38,22 +38,30 @@ if [ "${1:-}" = "--remove" ]; then
   exit 0
 fi
 
-echo "Leave a value empty to keep what is set now (a new client needs the first three, and a list or an S4 access file row)."
+echo "Leave a value empty to keep what is set now; type - to clear an optional one."
+echo "A new client needs the first three, and a list or rows in the S4 access file."
 read -rp "Client short name, as in CALM (e.g. lutron): " name
 NAME=$(upper "$name"); check_name "$NAME"
 read -rp "API host (https://<tenant>-api.s4hana.cloud.sap): " url
 read -rp "Communication user: " user
 read -rsp "Its password (typing is hidden): " password; echo
-read -rp "Who may use it (emails and/or @domains, comma separated; Enter for none when the S4 access file lists them): " users
-read -rp "Limit to company codes (comma separated; Enter for no limit): " codes || codes=""
+read -rp "Who may use it (emails and/or @domains, comma separated): " users
+read -rp "Limit to company codes (comma separated): " codes
+read -rp "A file of its own in the access site instead of the shared one (e.g. lutron/S4 Access.xlsx): " file || file=""
 
-[ -z "$url" ] || [[ "$url" =~ ^https://[a-z0-9][a-z0-9.-]*-api\.s4hana\.cloud\.sap$ ]] || { echo "API host: the -api address, e.g. https://my123456-api.s4hana.cloud.sap"; exit 1; }
+[ -z "$url" ] || [[ "$url" =~ ^https://[a-z0-9][a-z0-9.-]*-api\.s4hana\.(cloud\.sap|ondemand\.com)$ ]] || { echo "API host: the -api address, e.g. https://my123456-api.s4hana.cloud.sap"; exit 1; }
 [ -z "$user" ] || [[ "$user" =~ ^[A-Za-z0-9_.@-]{1,64}$ ]] || { echo "Communication user: letters, digits and _ . @ - only."; exit 1; }
-[ -z "$codes" ] || [[ "$codes" =~ ^[A-Za-z0-9]+([[:space:]]*,[[:space:]]*[A-Za-z0-9]+)*$ ]] || { echo "Company codes: e.g. 1710, 1720"; exit 1; }
+[ -z "$users" ] || [ "$users" = "-" ] || [[ "$users" =~ ^[A-Za-z0-9@._+,[:space:]-]+$ ]] || { echo "Who may use it: emails and/or @domains, comma separated."; exit 1; }
+[ -z "$codes" ] || [ "$codes" = "-" ] || [[ "$codes" =~ ^[A-Za-z0-9]+([[:space:]]*,[[:space:]]*[A-Za-z0-9]+)*$ ]] || { echo "Company codes: e.g. 1710, 1720"; exit 1; }
+[ -z "$file" ] || [ "$file" = "-" ] || { [[ "$file" =~ ^[A-Za-z0-9][A-Za-z0-9\ ._/-]*\.xlsx$ ]] && [[ "$file" != *..* ]]; } || { echo "Access file: its path in the access site, e.g. lutron/S4 Access.xlsx"; exit 1; }
 
 changed=0
 set_var() {
-  if [ -n "$2" ]; then
+  if [ "$2" = "-" ]; then
+    cf unset-env "$APP" "S4HC_TENANT_${NAME}_$1" >/dev/null
+    echo "  cleared S4HC_TENANT_${NAME}_$1"
+    changed=1
+  elif [ -n "$2" ]; then
     cf set-env "$APP" "S4HC_TENANT_${NAME}_$1" "$2" >/dev/null
     echo "  set S4HC_TENANT_${NAME}_$1"
     changed=1
@@ -64,6 +72,7 @@ set_var USER "$user"
 set_var PASSWORD "$password"
 set_var ALLOWED_USERS "$users"
 set_var ALLOWED_COMPANY_CODES "$codes"
+set_var ACCESS_FILE "$file"
 unset password
 [ "$changed" = 1 ] || { echo "Nothing to change."; exit 0; }
 cf restart "$APP" --strategy rolling >/dev/null

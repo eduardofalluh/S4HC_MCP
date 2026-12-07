@@ -151,8 +151,11 @@ def test_the_zip_holds_the_committed_app_only(tmp_path):
     with zipfile.ZipFile(repo / "dist/s4-mcp-btp.zip") as z:
         names = [n for n in z.namelist() if not n.endswith("/")]
         assert b"uncommitted" not in z.read("server.py")
+        shipped = z.read("requirements.txt").decode()
     assert set(RUNTIME_FILES) <= set(names) and "src/s4hc/connector.py" in names
     assert all(n in RUNTIME_FILES or n.startswith("src/") for n in names), names
+    # the buildpack installs requirements.txt whole: the test-only section stays out, as in the Dockerfile
+    assert "pytest" not in shipped and "# Test only" not in shipped and "fastmcp==" in shipped
 
 
 # ------------------------------------------------------------ the client script
@@ -221,7 +224,8 @@ def test_bad_answers_change_nothing(cf, answers, why):
 def test_removing_a_client(cf):
     code, output, calls = cf("--remove", "nhl")
     assert code == 0, output
-    fields = ("BASE_URL", "USER", "PASSWORD", "ALLOWED_USERS", "ACCESS_FILE", "ALLOWED_COMPANY_CODES")
+    fields = ("BASE_URL", "USER", "PASSWORD", "ALLOWED_USERS", "ACCESS_FILE", "ALLOWED_COMPANY_CODES",
+              "ALLOWED_COST_CENTERS", "LEDGER", "LANGUAGE", "CONTROLLING_AREA")  # nothing left for a later client
     assert calls == [f"[unset-env][syntax-s4-mcp][S4HC_TENANT_NHL_{f}]" for f in fields] + [
         "[restart][syntax-s4-mcp][--strategy][rolling]"]
 
@@ -240,3 +244,27 @@ def test_printing_the_cockpit_variables_needs_no_cf(cf):
 def test_without_cf_it_points_at_the_cockpit(cf):
     code, output, calls = cf(stdin="lutron\n", with_cf=False)
     assert code == 1 and "--print" in output and calls == []
+
+
+@pytest.mark.skipif(not BASH, reason="needs bash")
+def test_clearing_a_list_and_a_file_of_its_own(cf):
+    code, output, calls = cf(stdin="nhl\n\n\n\n-\n-\nnhl/S4 Access.xlsx\n")
+    assert code == 0, output
+    assert calls == ["[unset-env][syntax-s4-mcp][S4HC_TENANT_NHL_ALLOWED_USERS]",
+                     "[unset-env][syntax-s4-mcp][S4HC_TENANT_NHL_ALLOWED_COMPANY_CODES]",
+                     "[set-env][syntax-s4-mcp][S4HC_TENANT_NHL_ACCESS_FILE][nhl/S4 Access.xlsx]",
+                     "[restart][syntax-s4-mcp][--strategy][rolling]"]
+
+
+@pytest.mark.skipif(not BASH, reason="needs bash")
+@pytest.mark.parametrize("file", ["../S4 Access.xlsx", "nhl/S4 Access.csv", "nhl/a..b.xlsx", "/etc/x.xlsx"])
+def test_a_bad_access_file_path_changes_nothing(cf, file):
+    code, output, calls = cf(stdin=f"nhl\n\n\n\n\n\n{file}\n")
+    assert code == 1 and "Access file" in output and calls == []
+
+
+@pytest.mark.skipif(not BASH, reason="needs bash")
+def test_the_script_takes_the_hosts_the_server_takes(cf):
+    code, output, calls = cf(stdin="nhl\nhttps://my123456-api.s4hana.ondemand.com\n\n\n\n\n\n")
+    assert code == 0, output
+    assert calls[0] == "[set-env][syntax-s4-mcp][S4HC_TENANT_NHL_BASE_URL][https://my123456-api.s4hana.ondemand.com]"
