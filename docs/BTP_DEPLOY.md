@@ -1,0 +1,137 @@
+# Deploying the SAP S/4HANA Cloud MCP on SAP BTP (for the Claude connector)
+
+What you get, the same as the SAP Cloud ALM connector:
+- **One public HTTPS address** for the Claude connector.
+- **Sign-in through the connector's own XSUAA instance**, with people's normal login for the subaccount.
+- **Who can use the connector:** the BTP role collection "S4 MCP Claude" (or a whole @domain, step 6).
+- **Which client's S/4HANA each person may open:** a list per client, or the S4 access file their PM keeps.
+- **An audit line for every tool call:** who, which client, which tool, the outcome. Never the content.
+
+The MCP is read-only (GET only): it never changes anything in a client's S/4HANA. Each client's system is
+opened with that client's communication user. People never sign in to the client's SAP themselves (see "Good
+to know").
+
+## Before you start
+
+- **Space Developer** in a Cloud Foundry space of the subaccount (the CALM connector's: PS-Dev CodeGenie Suite, us10).
+- **Entitlements on the subaccount:**
+  - **Cloud Foundry Runtime:** 512 MB more.
+  - **Authorization and Trust Management Service (xsuaa):** plan `application`.
+- **This repository on your Mac** with `git` and `bash`, to build the zip. You don't need the cf CLI.
+- **Someone who can assign role collections** in the subaccount (a subaccount administrator), for step 6.
+
+## First deployment (BTP cockpit)
+
+1. **Build the zip** from the repository root, on `main` as committed:
+
+   ```bash
+   scripts/build_btp_zip.sh
+   ```
+
+   It writes `dist/s4-mcp-btp.zip`. It holds only `server.py`, `src/`, `requirements.txt`, `runtime.txt`,
+   `Procfile` and `manifest.yml`, from git: never `.env`, `venv` or notes.
+
+2. **Create the connector's sign-in service.** It holds one scope, Claude's return address and nothing secret.
+   - Subaccount → Services → Service Marketplace → **Authorization and Trust Management Service** → Create.
+   - Plan **application**, runtime **Cloud Foundry**, your space.
+   - Instance name **`s4-mcp-claude-auth`**, exactly: the app looks for this name.
+   - Parameters: JSON, the content of `deploy/btp/xs-security-claude.json`. Create.
+
+3. **Deploy the app.** Space → Applications → **Deploy Application**.
+   - File location: `dist/s4-mcp-btp.zip`.
+   - Tick **Use Manifest** and choose `manifest.yml` from the repository (the same as in the zip).
+   - Deploy. The manifest names the app `syntax-s4-mcp`, binds `s4-mcp-claude-auth` and sets
+     `S4HC_SIGNIN_INSTANCE`, `S4HC_ACCESS_FILE` = `S4 Access.xlsx` and `LOG_LEVEL`.
+   - Its address is on the app's Overview page under **Application Routes**. Below, `<route>` is that
+     host, e.g. `syntax-s4-mcp.cfapps.us10-001.hana.ondemand.com`.
+
+4. **Check it in a browser:**
+   - `https://<route>/.well-known/oauth-protected-resource/mcp` shows `resource` = `https://<route>/mcp`,
+     `authorization_servers` = the XSUAA instance and `scopes_supported` = its `.Claude` scope and `openid`.
+   - `https://<route>/mcp` answers 401.
+
+   If the app didn't start, its **Logs** page says why. It refuses to start when `s4-mcp-claude-auth`
+   isn't bound, or is bound twice ("Not starting: …").
+
+5. **Add the clients.** Application `syntax-s4-mcp` → **User-Provided Variables** → Add Variable, for each
+   client, then **Restart** the app. `scripts/btp_set_client.sh --print lutron` lists a client's variable names.
+
+   | Variable | Value |
+   |---|---|
+   | `S4HC_TENANT_<NAME>_BASE_URL` | the client's API host, `https://<tenant>-api.s4hana.cloud.sap` (the `-api` one) |
+   | `S4HC_TENANT_<NAME>_USER` | the communication user of its arrangement(s) |
+   | `S4HC_TENANT_<NAME>_PASSWORD` | that user's password |
+   | `S4HC_TENANT_<NAME>_ALLOWED_USERS` | optional: emails and / or @domains, comma separated |
+   | `S4HC_TENANT_<NAME>_ALLOWED_COMPANY_CODES` | optional: only these company codes |
+
+   - `<NAME>` is the client's short name as in CALM, in capitals: `LUTRON`, `BAUER_AFS`, `NEW_FOUND_GOLD`
+     (people then say `lutron`, "Bauer AFS"…).
+   - A client serves nobody until it has an `ALLOWED_USERS` list or rows in the S4 access file (step 8).
+   - The client side (a communication user on `SAP_COM_0087` and the other arrangements) is in
+     `docs/CONNECTION_INPUTS.md`, "Tenant-side prerequisites".
+   - Anyone with Space Developer in this space can read these variables: keep that role to the admins.
+   - With the cf CLI, `scripts/btp_set_client.sh` does this, with the password typed at a hidden prompt.
+
+6. **Let people use the connector.** Security → Role Collections → **S4 MCP Claude** → Edit → Users → add
+   them, with the identity provider they log in with (business users).
+
+   To let the whole company in without adding anyone: set the app variable `S4HC_CONNECTOR_USERS` =
+   `@syntax.com` and restart. Anyone signing in with such an email through the company login then gets in
+   without the role. SAP's public login (the Default identity provider) never does, since anyone can
+   register an account there. Which clients each person may open is still steps 5 and 8.
+
+7. **The connector's client ID and secret, for Ken.** Do this with Ken on a screen share, so the secret goes
+   straight into the connector dialog and nowhere else.
+   - Service instance `s4-mcp-claude-auth` → **Service Keys** → Create.
+   - Name `claude-connector`, parameters JSON: `{"credential-type": "binding-secret"}`. Create, then View:
+     `clientid` and `clientsecret`.
+
+8. **The S4 access file** (recommended, so PMs keep the lists). Same SharePoint site and same Graph app as
+   the CALM connector: the app already has read on that site, so nothing new is granted.
+   - In that site's Documents library, add **`S4 Access.xlsx`**: columns **Client**, **Email**, and
+     optionally **Until** (empty = no end date, a past date = no access). Share it with the PMs (Can edit).
+   - A row counts only for the client it names, as on the server: `lutron`, or "Bauer AFS" for `bauer_afs`.
+   - App variables, then restart (the same values as CALM's `CALM_GRAPH_*` and `CALM_ACCESS_SITE`):
+     `S4HC_GRAPH_TENANT_ID`, `S4HC_GRAPH_CLIENT_ID`, `S4HC_GRAPH_CLIENT_SECRET`, and `S4HC_ACCESS_SITE` = the
+     site's address, e.g. `https://<company>.sharepoint.com/sites/SAPCloudALMAccess`.
+   - Changes to the file apply within 5 minutes. When it can't be read, nobody gets in by it, people are
+     told so, it's tried again after a minute, and the log says why (never anyone's name).
+   - One file per client instead: `S4HC_TENANT_<NAME>_ACCESS_FILE` = `lutron/S4 Access.xlsx` (no Client
+     column needed); it wins over `S4HC_ACCESS_FILE` for that client.
+
+9. **Ken adds the connector:** claude.ai → Organization settings → Connectors → Add → Custom → Web.
+   - Name: SAP S/4HANA Cloud. URL: `https://<route>/mcp`.
+   - Advanced settings: OAuth Client ID and Client Secret from step 7.
+   - These sign-in settings can't be edited later. To change them, remove the connector and add it again.
+
+10. **Test alone first.** Connect, sign in, then ask Claude:
+    - "run s4hc_health": it lists the clients you may use (`tenants`).
+    - "run s4hc_health for tenant lutron with live=true": it reads one row from each service of that client.
+
+## Day to day
+
+| Task | How |
+|---|---|
+| Add a client, change its user or password, or who may use it | Its `S4HC_TENANT_<NAME>_*` variables (step 5), then Restart |
+| Let a client's PM manage who may use it | Rows in `S4 Access.xlsx` (step 8): nothing to restart |
+| Remove a client | Delete its `S4HC_TENANT_<NAME>_*` variables, then Restart |
+| Let someone use the connector at all | Add them to the role collection S4 MCP Claude, or their @domain to `S4HC_CONNECTOR_USERS` |
+| See who used which client | The app's Logs, lines starting `AUDIT user=` |
+| Deploy a new version | `git pull`, `scripts/build_btp_zip.sh`, then Deploy Application again with the same zip and manifest. When tool descriptions changed, people reconnect the connector. |
+| Cut everyone off | Delete the service key from step 7. Sign-ins already issued keep working until they expire. |
+| Cut one person off | Remove them from the role collection, the client lists and the access file. Their current sign-in lasts until it expires. |
+
+## Good to know
+
+- **Nothing is written to a client's S/4HANA**, so there is nothing to stamp with the person's name: the
+  audit line records who read what.
+- **Per-person sign-in to a client's SAP (SSO) isn't built.** S/4HANA Cloud signs people in per person only on
+  communication scenarios that allow OAuth 2.0: `SAP_COM_0087` (cost centers, plan) doesn't, `SAP_COM_0241`
+  does but lacks the cost center and profit center names and plan data (`docs/AUTHENTICATION.md`). It was
+  proven on Gamma on 2026-11-05 (the `user_token` mode); for this connector it is a later step, tested on Gamma first.
+- **Only claude.ai's return address is registered,** so Claude Code in a terminal can't sign in to this connector.
+- **GenAI Studio's connection** is a separate deployment and is unaffected: there `tenant` is refused.
+- **One instance** is enough; the server keeps no session (stateless HTTP), so more instances also work.
+- **What wasn't tested yet:** a real sign-in with this subaccount's XSUAA, the first cockpit deployment, and a
+  real client's S/4HANA through the connector. The tests cover the code with generated keys, a fake
+  Microsoft Graph, a fake S/4HANA and a stand-in `cf`.

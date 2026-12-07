@@ -11,6 +11,11 @@ AI client ──(1) who is calling?──▶ S4HC_MCP ──(2) who are we at SA
 | 1. AI client → MCP | `S4HC_MCP_API_KEY`, `S4HC_OIDC_*` | none (stdio/loopback), API key, **OIDC/JWT** (XSUAA, SAP Cloud Identity Services, Entra ID…), **S/4HANA sign-in** |
 | 2. MCP → S/4HANA | `S4HC_SAP_AUTH` | `basic` (default), `x509`, **`oauth2_client_credentials`**, **`destination`**, **`principal_propagation`**, **`user_token`** |
 
+The Claude org connector on SAP BTP (`S4HC_SIGNIN_INSTANCE`, `docs/BTP_DEPLOY.md`) is a hop 1 of its own: its
+own XSUAA instance signs people in, and hop 2 is each client's communication user (`S4HC_TENANT_<NAME>_*`),
+chosen per call. It can't be combined with `S4HC_SAP_AUTH=user_token` / `principal_propagation` or `S4HC_OIDC_*`
+(the server refuses to start).
+
 Bold = added in this change. Defaults are unchanged: without the new variables the server behaves exactly as before.
 Unset, `S4HC_SAP_AUTH` keeps the old rule (client certificate if one is configured, else the password);
 `basic` forces the password and `x509` requires a certificate.

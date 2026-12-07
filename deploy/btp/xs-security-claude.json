@@ -1,0 +1,19 @@
+{
+  "xsappname": "s4-mcp-claude",
+  "tenant-mode": "dedicated",
+  "description": "Sign-in for the SAP S/4HANA Cloud MCP connector in Claude. Holds no secret.",
+  "scopes": [
+    { "name": "$XSAPPNAME.Claude", "description": "Use the SAP S/4HANA Cloud connector in Claude" }
+  ],
+  "role-templates": [
+    { "name": "S4McpClaude", "description": "Use the SAP S/4HANA Cloud connector in Claude", "scope-references": ["$XSAPPNAME.Claude"] }
+  ],
+  "role-collections": [
+    { "name": "S4 MCP Claude", "description": "Who may use the SAP S/4HANA Cloud connector in Claude (which clients' S/4HANA each person may open is decided by the MCP's client lists and the S4 access file)", "role-template-references": ["$XSAPPNAME.S4McpClaude"] }
+  ],
+  "oauth2-configuration": {
+    "redirect-uris": ["https://claude.ai/api/mcp/auth_callback"],
+    "grant-types": ["authorization_code", "refresh_token"],
+    "credential-types": ["binding-secret"]
+  }
+}
