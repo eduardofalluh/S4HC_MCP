@@ -19,6 +19,7 @@ from typing import Any
 
 from fastmcp import Context, FastMCP
 
+from ..tenants import TenantArg
 from .. import config
 from ..client import S4HCError, odata_str, validate_fields, validate_id
 from ..dependencies import get_client, get_defaults
@@ -290,6 +291,7 @@ def register(mcp: FastMCP) -> None:
         currency: str = "company",
         cost_center_lines_only: bool = True,
         top: int = 1000,
+        tenant: TenantArg = None,
     ) -> dict:
         """Actual postings from the Universal Journal (ACDOCA) via
         API_JOURNALENTRYITEMBASIC_SRV, aggregated by S/4HANA over group_by.
@@ -340,6 +342,7 @@ def register(mcp: FastMCP) -> None:
         controlling_area: str | None = None,
         currency: str = "company",
         top_accounts: int = 15,
+        tenant: TenantArg = None,
     ) -> dict:
         """Ready-to-analyze cost center picture: total per cost center, spend by
         period, top G/L accounts, and (optionally) variance vs compare_fiscal_year

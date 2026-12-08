@@ -618,7 +618,7 @@ def test_audit_never_logs_a_header_as_the_verified_caller(caplog):
 
     assert asyncio.run(mw.on_call_tool(context, call_next)) == "ok"
     line = next(r.getMessage() for r in caplog.records if r.name == "s4hc-mcp.audit")
-    assert "caller=None " in line
+    assert line.startswith("AUDIT user=not signed in ")
     assert "claimed_caller=user@example.com_outcome_ok " in line  # no "=" left to forge a field with
 
 

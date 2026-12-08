@@ -18,6 +18,10 @@ os.environ.update({
     "S4HC_PAGE_SIZE": "2",
     "NETRC": os.devnull,  # the developer's ~/.netrc must not leak into requests made by the tests
 })
+# The end-to-end tests talk to servers they start on loopback: a proxy set on the machine (a CI runner's)
+# must never carry that traffic elsewhere, here or in the servers, which inherit the environment.
+for _var in ("NO_PROXY", "no_proxy"):
+    os.environ[_var] = ",".join(filter(None, [os.environ.get(_var, ""), "127.0.0.1", "localhost", "::1"]))
 
 import asyncio  # noqa: E402
 import socket  # noqa: E402

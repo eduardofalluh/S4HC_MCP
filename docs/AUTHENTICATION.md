@@ -11,6 +11,12 @@ AI client ──(1) who is calling?──▶ S4HC_MCP ──(2) who are we at SA
 | 1. AI client → MCP | `S4HC_MCP_API_KEY`, `S4HC_OIDC_*` | none (stdio/loopback), API key, **OIDC/JWT** (XSUAA, SAP Cloud Identity Services, Entra ID…), **S/4HANA sign-in** |
 | 2. MCP → S/4HANA | `S4HC_SAP_AUTH` | `basic` (default), `x509`, **`oauth2_client_credentials`**, **`destination`**, **`principal_propagation`**, **`user_token`** |
 
+The Claude org connector on SAP BTP (`S4HC_SIGNIN_INSTANCE`, `docs/BTP_DEPLOY.md`) is a hop 1 of its own: its
+own XSUAA instance signs people in, and hop 2 is each client's communication user (`S4HC_TENANT_<NAME>_*`),
+chosen per call. A client with `S4HC_TENANT_<NAME>_SIGNIN_CLIENT_ID` is read as each person instead, wherever
+S/4HANA allows it: see "Hop 2 on the Claude connector" below. It can't be combined with
+`S4HC_SAP_AUTH=user_token` / `principal_propagation` or `S4HC_OIDC_*` (the server refuses to start).
+
 Bold = added in this change. Defaults are unchanged: without the new variables the server behaves exactly as before.
 Unset, `S4HC_SAP_AUTH` keeps the old rule (client certificate if one is configured, else the password);
 `basic` forces the password and `x509` requires a certificate.
@@ -201,7 +207,7 @@ for 5 minutes, then re-checked outside that budget, one check per token at a tim
 running or SAP does not answer (retried after 30 s), the token stays valid for up to 10 minutes after SAP
 last confirmed it. Only SAP refusing it revokes it. Each token is its own MCP session principal, so a
 session opened by one user cannot be used with another user's token. S/4HANA tokens are opaque, so this
-server cannot read the user's name (the audit log shows `caller=sap-token:<hash>`); S/4HANA's own logs show
+server cannot read the user's name (the audit log shows `user=sap-token:<hash>`); S/4HANA's own logs show
 it. Cannot be combined with OIDC.
 
 **Set up on S/4HANA Cloud** (as done on the Syntax Gamma tenant, 2026-11-05; needs an administrator with
@@ -237,6 +243,35 @@ Streamable HTTP, enter the client ID, untick **Request refresh token** (the scop
 `offline_access`), and sign in on the tenant's own login page. A client a hosted MCP platform registers
 (GenAI Studio, say) needs its own redirect URL in step 1; that variant is not verified yet.
 
+### Hop 2 on the Claude connector — each person signs in to a client's S/4HANA (`SIGNIN_CLIENT_ID`)
+
+The same S/4HANA sign-in as `user_token`, per client and run by the connector itself (`src/s4hc/person_signin.py`):
+
+1. A tool call for a client with `S4HC_TENANT_<NAME>_SIGNIN_CLIENT_ID`, by someone not signed in to it yet, is
+   answered `{"status": "sign_in_needed", "Sign In Link": …}`. Nothing reaches SAP; Claude shows the link.
+2. The link is sealed with the person's email, the client and a nonce, and works for 10 minutes, once. Opening
+   it first goes through the connector's own XSUAA (its binding's client, so normally no prompt), with PKCE.
+   Only the person the link was made for, still allowed on the connector and on that client, goes on: a
+   forwarded or copied link signs nobody in.
+3. Then the client's S/4HANA authorize endpoint, with PKCE and the scopes of `SIGNIN_SCOPES`. S/4HANA sends
+   the person back to `<connector>/signin/callback`; the code is exchanged there as a public client (no secret).
+   A token response whose `scope` names none of the scopes asked for is not kept.
+4. Calls to a service named by those scopes (default: `API_JOURNALENTRYITEMBASIC_SRV`,
+   `API_GLACCOUNTINCHARTOFACCOUNTS_SRV`, `API_GLACCOUNTLINEITEM`, all on `SAP_COM_0241`) carry the person's
+   token; every other service (cost and profit center masters and plan data, `SAP_COM_0087`, Basic only) is
+   read with the client's communication user. The audit line says `sap=person`.
+5. Tokens are kept in memory only, per person and client, never logged; renewed with S/4HANA's refresh
+   token when it gave one, else the person signs in again when the token runs out. A token S/4HANA refuses
+   (401) is forgotten, and the next call answers `sign_in_needed`. A restart forgets every sign-in, and the
+   app must run as one instance.
+
+Set up per client: the steps of the `user_token` setup above, with the redirect `https://<route>/signin/callback`
+(not loopback) in a communication system of its own, then the app variable
+`S4HC_TENANT_<NAME>_SIGNIN_CLIENT_ID` = the inbound user's name. `SIGNIN_SCOPES`, `SIGNIN_AUTHORIZE_URL` and
+`SIGNIN_TOKEN_URL` default from the client's API host as above. The connector's XSUAA instance must list the
+same `https://<route>/signin/callback` in its `redirect-uris` (`deploy/btp/xs-security-claude.json`). On a local
+(stdio) MCP the setting is ignored: the client's communication user reads everything.
+
 ## Verified vs. not verified
 
 | Claim | Status |
@@ -248,4 +283,5 @@ Streamable HTTP, enter the client ID, untick **Request refresh token** (the scop
 | `SAP_COM_0087` cannot use OAuth 2.0 (Basic and certificate only) | Seen on Gamma's arrangement page (2026-11-05) |
 | A real BTP subaccount issuing per-user S/4HANA tokens for these OData APIs | **Not verified** — needs a BTP subaccount, the tenant trust setup and an arrangement on an OAuth-capable scenario |
 | A hosted MCP platform's redirect URL (not loopback) in the OAuth 2.0 client settings | **Not verified** |
+| The Claude connector's per-person sign-in (`SIGNIN_CLIENT_ID`): sealed one-time link, the XSUAA check of who opened it, S/4HANA's code exchange as a public client, the person's token on `SAP_COM_0241` services and the communication user on the rest | Unit tests and an end-to-end test of the real server with fake XSUAA and S/4HANA token endpoints; **live on Gamma not yet** (needs the connector's hosted redirect in a Gamma communication system) |
 | `client_credentials` grant on S/4HANA Cloud for OData arrangements | **Not verified** — needs an OAuth-enabled communication user |

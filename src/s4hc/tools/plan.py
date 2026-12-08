@@ -14,6 +14,7 @@ from typing import Any
 
 from fastmcp import Context, FastMCP
 
+from ..tenants import TenantArg
 from .. import config
 from ..client import S4HCError, odata_str, validate_id
 from .actuals import ensure_single_currency, envelope, fetch_actuals, pct, resolve_year, totals_by
@@ -56,6 +57,7 @@ def register(mcp: FastMCP) -> None:
         currency: str = "company",
         cost_center_lines_only: bool = True,
         top_n: int = 50,
+        tenant: TenantArg = None,
     ) -> dict:
         """Actual vs plan per dimension (CostCenter by default, or GLAccount,
         ProfitCenter, FunctionalArea, ...): actual, plan, variance =

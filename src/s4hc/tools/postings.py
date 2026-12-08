@@ -14,6 +14,7 @@ from typing import Any
 
 from fastmcp import Context, FastMCP
 
+from ..tenants import TenantArg
 from .. import config
 from ..client import S4HCError, odata_str, parse_entity_types, validate_id
 from ..dependencies import cached, get_client, get_defaults
@@ -97,6 +98,7 @@ def register(mcp: FastMCP) -> None:
         min_abs_amount: float | None = None,
         ledger: str | None = None,
         top: int = 200,
+        tenant: TenantArg = None,
     ) -> dict:
         """Individual journal-entry line items (document number, posting date,
         text, supplier/customer, amount) for ONE cost center in a period range,

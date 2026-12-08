@@ -5,7 +5,6 @@ side is the fake backend, injected into the server process via sitecustomize.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import socket
@@ -19,6 +18,8 @@ import secrets
 import pytest
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
+
+import e2e_limits
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = os.path.dirname(os.path.abspath(__file__))
@@ -44,9 +45,12 @@ def server_url(tmp_path_factory):
     port = _free_port()
     env = {k: v for k, v in os.environ.items() if not k.startswith("S4HC_")}
     env.update({"PYTHONPATH": str(shim), "MCP_TRUST_PROXY": "true", "LOG_LEVEL": "WARNING"})
+    # Into a file, never a pipe nobody reads: once the pipe is full the server blocks on its next log line and
+    # every request waits for ever (the CI hang of 2026-12-07).
+    log_path = shim / "server.log"
     proc = subprocess.Popen(
         [sys.executable, "server.py", "--http", "--port", str(port)],
-        cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        cwd=ROOT, env=env, stdout=open(log_path, "w"), stderr=subprocess.STDOUT, text=True,
     )
     url = f"http://127.0.0.1:{port}/mcp"
     deadline = time.time() + 20
@@ -58,7 +62,7 @@ def server_url(tmp_path_factory):
             time.sleep(0.2)
     else:
         proc.kill()
-        pytest.fail("server did not start:\n" + (proc.stdout.read() if proc.stdout else ""))
+        pytest.fail("server did not start:\n" + log_path.read_text())
     yield url
     proc.kill()
 
@@ -72,7 +76,7 @@ def call(url, name, headers=None, **args):
             if res.structured_content is not None:
                 return res.structured_content.get("result", res.structured_content)
             return json.loads(res.content[0].text)
-    return asyncio.run(run())
+    return e2e_limits.run(run())
 
 
 # Generated per run — never a committed literal.
@@ -85,7 +89,7 @@ def test_lists_all_tools(server_url):
     async def run():
         async with Client(StreamableHttpTransport(server_url)) as c:
             return {t.name for t in await c.list_tools()}
-    names = asyncio.run(run())
+    names = e2e_limits.run(run())
     assert names == {
         "s4hc_health", "list_company_codes", "list_profit_centers", "list_gl_accounts", "list_cost_centers",
         "get_cost_center_actuals", "cost_center_summary", "fiscal_context", "actuals_breakdown",
@@ -151,7 +155,7 @@ def test_header_credentials_never_mixed_or_redirected(server_url):
 def test_browser_origin_refused(server_url):
     import requests
     r = requests.post(server_url, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-                      headers={"Accept": "application/json, text/event-stream", "Origin": "https://evil.example.com"})
+                      headers={"Accept": "application/json, text/event-stream", "Origin": "https://evil.example.com"}, timeout=10)
     assert r.status_code == 403
 
 
@@ -199,10 +203,10 @@ def keyed_server_url(tmp_path_factory):
 def test_inbound_api_key_enforced(keyed_server_url):
     import requests
     r = requests.post(keyed_server_url, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-                   headers={"Accept": "application/json, text/event-stream"})
+                   headers={"Accept": "application/json, text/event-stream"}, timeout=10)
     assert r.status_code == 401
     r = requests.post(keyed_server_url, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-                   headers={"Accept": "application/json, text/event-stream", "Authorization": f"Bearer {secrets.token_urlsafe(24)}"})
+                   headers={"Accept": "application/json, text/event-stream", "Authorization": f"Bearer {secrets.token_urlsafe(24)}"}, timeout=10)
     assert r.status_code == 401
     out = call(keyed_server_url, "s4hc_health", headers={**TENANT, "Authorization": f"Bearer {_API_KEY}"})
     assert out["auth_mode"] == "header-basic"

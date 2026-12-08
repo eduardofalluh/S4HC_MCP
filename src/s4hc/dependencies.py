@@ -28,7 +28,7 @@ from typing import Any, Callable
 
 from fastmcp import Context
 
-from . import config
+from . import config, connector, tenants
 from .client import S4HCClient
 from .errors import S4HCError
 
@@ -68,6 +68,10 @@ class Defaults:
 
 
 def get_defaults(ctx: Context | None = None) -> Defaults:
+    t = tenants.current()  # a named client's own defaults, never the server's for another system
+    if t is not None:
+        return Defaults(ledger=(t.ledger or "0L").strip(), language=(t.language or "EN").strip().upper(),
+                        controlling_area=t.controlling_area or None)
     return Defaults(
         ledger=(_header(ctx, HEADER_PREFIX + "ledger") or config.get_default_ledger()).strip(),
         language=(_header(ctx, HEADER_PREFIX + "language") or config.get_language()).strip().upper(),
@@ -81,10 +85,12 @@ class Connection:
     user: str | None
     password: str | None
     cert: str | tuple[str, str] | None
-    source: str  # header | env | oauth2 | destination | principal_propagation | user_token
+    source: str  # header | env | oauth2 | destination | principal_propagation | user_token | tenant | tenant_person
     identity: str = ""  # non-secret identity, for sources whose credential is a token
+    tenant: str = ""  # the client (tenants.py) whose communication user this is
     headers: Callable[[], dict[str, str]] | None = field(default=None, compare=False, repr=False)
     target: Callable[[], Any] | None = field(default=None, compare=False, repr=False)
+    person_auth: Callable[[], Any] | None = field(default=None, compare=False, repr=False)  # builds a PersonAuth
 
     @property
     def per_call(self) -> bool:
@@ -184,6 +190,9 @@ def resolve_connection(ctx: Context | None = None) -> Connection:
     fetched lazily (Connection.headers / Connection.target) when a client is built."""
     from .inbound_auth import mixed_auth, sap_auth_mode
 
+    chosen = tenants.current()
+    if chosen is not None or connector.on():
+        return _tenant_connection(ctx, chosen)
     mode = sap_auth_mode()
     if mode in ("principal_propagation", "user_token"):
         if not (mixed_auth() and not _has_signed_in_user(ctx)):
@@ -237,6 +246,37 @@ def resolve_connection(ctx: Context | None = None) -> Connection:
     return Connection(url, user, password, None, "env")
 
 
+def _tenant_connection(ctx: Context | None, chosen: tenants.Tenant | None) -> Connection:
+    """A named client's own communication user (tenants.py). On the Claude connector this is the only way
+    to S/4HANA: never the server's own S4HC_USER, never x-s4hc-* credentials sent with the request."""
+    if any(_header(ctx, HEADER_PREFIX + h) for h in ("base-url", "user", "password")):
+        raise S4HCError("A client's SAP S/4HANA Cloud is opened with its credentials on the server; "
+                        "x-s4hc-base-url / x-s4hc-user / x-s4hc-password are not accepted", "NOT_CONFIGURED")
+    if chosen is None:
+        raise S4HCError("No client's SAP S/4HANA Cloud was chosen for this call: pass tenant", "NO_TENANT")
+    if chosen.signin and connector.on():
+        return _person_connection(chosen)
+    return Connection(chosen.base_url, chosen.user, chosen.password, None, "tenant", tenant=chosen.name)
+
+
+def _person_connection(chosen: tenants.Tenant) -> Connection:
+    """A client whose people sign in to its S/4HANA themselves (person_signin.py): the person's own sign-in for
+    the services it reaches, the client's communication user for the others. Never another person's."""
+    from . import person_signin
+    from .client import PersonAuth
+
+    email = tenants.PERSON.get()
+    if not email:
+        raise S4HCError("Sign in to the SAP S/4HANA Cloud connector first.", "UNAUTHORIZED_SCOPE")
+    identity = hmac.new(_FINGERPRINT_KEY, "\0".join([email, chosen.user, chosen.password, chosen.signin_client_id,
+                                                       chosen.signin_token_url, *sorted(chosen.person_services)]
+                                                      ).encode(), hashlib.sha256).hexdigest()
+    return Connection(chosen.base_url, chosen.user, chosen.password, None, "tenant_person", identity=identity,
+                      tenant=chosen.name, person_auth=lambda: PersonAuth(
+                          lambda: person_signin.headers(email, chosen), chosen.person_services, chosen.user,
+                          chosen.password, lambda: person_signin.forget(email, chosen.name), chosen.name))
+
+
 def _target_headers(resolver: Callable[[], Any], base_url: str, proxy_url: str | None) -> Callable[[], dict[str, str]]:
     """Credentials of the current destination lookup, on every request, so a rotated
     password or token is picked up. A destination that now points at another host or
@@ -256,6 +296,9 @@ def _target_headers(resolver: Callable[[], Any], base_url: str, proxy_url: str |
 
 def build_client(conn: Connection, *, timeout: int = 60, retries: int = 3,
                  on_verified: Callable[[], None] | None = None) -> S4HCClient:
+    if conn.person_auth is not None:
+        return S4HCClient(conn.base_url, person_auth=conn.person_auth(), timeout=timeout, retries=retries,
+                          on_verified=on_verified)
     if conn.target is not None:
         first = conn.target()
         return S4HCClient(first.base_url, auth_headers=_target_headers(conn.target, first.base_url, first.proxy_url),
@@ -319,13 +362,16 @@ def rate_limit_key(ctx: Context | None = None) -> tuple[str, bool]:
     try:
         conn = resolve_connection(ctx)
     except S4HCError:
+        if tenants.PERSON.get():  # on the connector, a verified person's call that names no client (health)
+            return hmac.new(_FINGERPRINT_KEY, f"connector-person\0{tenants.PERSON.get()}".encode(),
+                            hashlib.sha256).hexdigest()[:32], True
         return "unresolved", False
     key = conn.fingerprint
-    subject = _signed_in_subject(ctx)
+    subject = _signed_in_subject(ctx) or (f"connector|{tenants.PERSON.get()}" if tenants.PERSON.get() else None)
     if subject:
         key = hmac.new(_FINGERPRINT_KEY, f"{key}\0{subject}".encode(), hashlib.sha256).hexdigest()[:32]
     # Server-configured identities, and users whose token this server verified itself.
-    if conn.source in ("env", "oauth2", "destination", "principal_propagation"):
+    if conn.source in ("env", "oauth2", "destination", "principal_propagation", "tenant", "tenant_person"):
         return key, True
     with _lock:
         return key, conn.fingerprint in _verified
@@ -361,7 +407,8 @@ def connection_info(ctx: Context | None = None) -> dict[str, Any]:
     from .inbound_auth import mixed_auth, oidc_enabled, sap_auth_mode
 
     modes = {"header": "header-basic", "oauth2": "oauth2-client-credentials", "destination": "btp-destination",
-             "principal_propagation": "principal-propagation", "user_token": "sap-user-token"}
+             "principal_propagation": "principal-propagation", "user_token": "sap-user-token",
+             "tenant_person": "person-sign-in"}
     try:
         conn = resolve_connection(ctx)
         base_url = conn.base_url or f"<from BTP destination {_destination_name()}>"
@@ -381,7 +428,8 @@ def connection_info(ctx: Context | None = None) -> dict[str, Any]:
             base_url = (f"<per signed-in user, BTP destination {_destination_name()}>"
                         if mode == "principal_propagation" else config.get_base_url(None))
     d = get_defaults(ctx)
-    mcp_auth = ("sap-oauth" if sap_auth_mode() == "user_token" else "oidc" if oidc_enabled()
+    mcp_auth = ("claude-connector" if connector.on() else "sap-oauth" if sap_auth_mode() == "user_token"
+                else "oidc" if oidc_enabled()
                 else "api-key" if os.getenv("S4HC_MCP_API_KEY") else "none")
     per_user = sap_auth_mode() if sap_auth_mode() in ("principal_propagation", "user_token") else None
     per_user_error = None
@@ -390,7 +438,14 @@ def connection_info(ctx: Context | None = None) -> dict[str, Any]:
             _destination_name()
         except S4HCError as exc:
             per_user_error = str(exc)
+    chosen = tenants.current()
+    person = None
+    if chosen is not None and chosen.signin and connector.on():
+        person = {"your_sap_sign_in": sorted(chosen.person_services),
+                  "communication_user": "every other service (cost and profit center names, plan data)"}
     return {
+        "tenant": chosen.name if chosen else None,
+        **({"read_as": person} if person else {}),
         "base_url": base_url,
         "auth_mode": auth_mode,
         "mcp_auth": mcp_auth,

@@ -1,10 +1,16 @@
-# Pinned to the versions the test suite runs against (225 tests, 2026-11-18). starlette and anyio are
-# imported directly (server.py, inbound_auth.py), so they are pinned too rather than left to fastmcp.
+# Pinned to the versions the test suite runs against (2026-12-07). Everything imported directly is
+# pinned here rather than left to fastmcp: starlette and anyio (server.py, inbound_auth.py), pydantic
+# (tenants.py), mcp (governance.py). No git+ URLs: the Cloud Foundry Python buildpack installs without git.
 fastmcp==4.1.1
+mcp==2.3.0
+pydantic==2.14.1
 requests==2.34.2
 python-dotenv==1.2.3
 starlette==1.9.0
 anyio==4.15.1
+# Verifies the Claude connector's sign-in tokens (src/s4hc/connector.py).
+PyJWT[crypto]==2.15.1
+cryptography==50.0.2
 
 # Test only
 pytest==9.1.1

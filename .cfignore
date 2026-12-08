@@ -1,0 +1,26 @@
+# Only the server goes to Cloud Foundry: no secrets, local state, tests or working files.
+# (cf push reads this file; the cockpit zip from scripts/build_btp_zip.sh leaves out the same.)
+.git/
+.gitignore
+.gitlab-ci.yml
+.env
+.env.*
+.claude/
+venv/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+dist/
+tests/
+test_*.py
+docs/
+deploy/
+scripts/
+Dockerfile
+.dockerignore
+*.log
+*.md
+*.html
+*.pem
+*.key

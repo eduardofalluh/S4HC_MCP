@@ -16,9 +16,10 @@ import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Iterable
+from urllib.parse import urlsplit
 
 import requests
-from requests.auth import AuthBase
+from requests.auth import AuthBase, HTTPBasicAuth
 
 from . import config
 from .errors import S4HCError
@@ -174,6 +175,27 @@ class HeaderAuth(AuthBase):
         return r
 
 
+class PersonAuth(AuthBase):
+    """One client's S/4HANA read as the person using Claude where their own sign-in reaches (person_signin.py),
+    and with the client's communication user elsewhere: chosen per request, from the service it goes to."""
+
+    def __init__(self, person: Callable[[], dict[str, str]], services: frozenset[str], user: str, password: str,
+                 on_refused: Callable[[], None], tenant: str) -> None:
+        self._person, self.services, self._basic = person, services, HTTPBasicAuth(user, password)
+        self.on_refused, self.tenant = on_refused, tenant
+
+    def covers(self, path: str) -> bool:
+        """Whether a request to this path goes with the person's sign-in: an OData service of theirs."""
+        parts = path.split("/")
+        return len(parts) > 5 and parts[1:4] == ["sap", "opu", "odata"] and parts[5].upper() in self.services
+
+    def __call__(self, r: requests.PreparedRequest) -> requests.PreparedRequest:
+        if self.covers(urlsplit(r.url or "").path):
+            r.headers.update(self._person())
+            return r
+        return self._basic(r)
+
+
 class S4HCClient:
     def __init__(
         self,
@@ -186,13 +208,17 @@ class S4HCClient:
         on_verified: Callable[[], None] | None = None,
         auth_headers: Callable[[], dict[str, str]] | None = None,
         proxy_url: str | None = None,
+        person_auth: PersonAuth | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self._on_verified = on_verified
         self.timeout = timeout
         self.retries = retries
         self.session = requests.Session()
-        if cert:
+        self._person = person_auth
+        if person_auth is not None:
+            self.session.auth = person_auth
+        elif cert:
             self.session.cert = cert
         elif user and password:
             self.session.auth = (user, password)
@@ -253,6 +279,14 @@ class S4HCClient:
                 f"HTTP {r.status_code} redirect on {path}, not followed — S4HC_BASE_URL must be the "
                 "tenant's API host (https://<tenant>-api.s4hana.cloud.sap), not the Fiori launchpad host",
                 "NOT_CONFIGURED")
+        person = self._person is not None and self._person.covers(urlsplit(url).path)
+        if r.status_code == 401 and person:
+            self._person.on_refused()  # the next call asks the person to sign in again
+            raise S4HCError(f"401 Unauthorized — {self._person.tenant}'s S/4HANA no longer accepts your sign-in: call "
+                            "again to get a new sign-in link.", "SAP_UNAUTHORIZED")
+        if r.status_code == 403 and person:
+            raise S4HCError(f"403 Forbidden on {path} — your own SAP user may not read this service: ask "
+                            f"{self._person.tenant}'s SAP administrator for the business role.", "SAP_FORBIDDEN")
         if r.status_code == 401:
             raise S4HCError("401 Unauthorized — S/4HANA rejected the credential (communication user, certificate, "
                             "or an expired/invalid OAuth token: sign in again)", "SAP_UNAUTHORIZED")

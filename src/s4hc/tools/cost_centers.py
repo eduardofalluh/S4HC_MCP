@@ -4,6 +4,7 @@ from typing import Any
 
 from fastmcp import Context, FastMCP
 
+from ..tenants import TenantArg
 from .. import config
 from ..client import S4HCError, odata_str, validate_fields, validate_id
 from ..dependencies import get_client, get_defaults
@@ -42,6 +43,7 @@ def register(mcp: FastMCP) -> None:
         only_current: bool = True,
         fields: list[str] | None = None,
         top: int = 500,
+        tenant: TenantArg = None,
     ) -> dict:
         """List cost center master data (A_CostCenter) with names in the
         configured language. Filters are exact matches; cost_center accepts a

@@ -12,6 +12,7 @@ from typing import Any
 
 from fastmcp import Context, FastMCP
 
+from ..tenants import TenantArg
 from .. import config
 from ..client import S4HCError, odata_str, validate_id
 from ..dependencies import get_client, get_defaults
@@ -49,7 +50,7 @@ def _csv_safe(value: Any) -> Any:
 def register(mcp: FastMCP) -> None:
 
     @mcp.tool()
-    def fiscal_context(ctx: Context, company_code: str | None = None) -> dict:
+    def fiscal_context(ctx: Context, company_code: str | None = None, tenant: TenantArg = None) -> dict:
         """Today's date, the default fiscal year/period the other tools assume
         (calendar-year variant K4: period = month), the default ledger, language
         and controlling area in effect for this connection. Pass company_code to
@@ -99,6 +100,7 @@ def register(mcp: FastMCP) -> None:
         currency: str = "company",
         cost_center_lines_only: bool = True,
         top_n: int = 50,
+        tenant: TenantArg = None,
     ) -> dict:
         """Totals by ANY single dimension (CostCenter, ProfitCenter, GLAccount,
         FunctionalArea, CompanyCode, Segment, BusinessArea, Plant, Project,
@@ -166,6 +168,7 @@ def register(mcp: FastMCP) -> None:
         ledger: str | None = None,
         currency: str = "company",
         top_drivers: int = 10,
+        tenant: TenantArg = None,
     ) -> dict:
         """Compare any two period ranges (Q3 vs Q2, this month vs same month
         last year, H1 2026 vs H1 2025): per cost center variance, and for each
@@ -230,6 +233,7 @@ def register(mcp: FastMCP) -> None:
         currency: str = "company",
         anomaly_threshold_pct: float = 30.0,
         anomaly_z: float = 2.0,
+        tenant: TenantArg = None,
     ) -> dict:
         """Period-by-period series per cost center across a range that may span
         fiscal years (e.g. 2025/007 → 2026/006 = trailing 12 months). Every
@@ -310,6 +314,7 @@ def register(mcp: FastMCP) -> None:
         currency: str = "company",
         cost_center_lines_only: bool = True,
         top: int = 5000,
+        tenant: TenantArg = None,
     ) -> dict:
         """Same data as get_cost_center_actuals but returned as CSV text
         (header + rows) for the agent to hand back as a file or paste into Excel.

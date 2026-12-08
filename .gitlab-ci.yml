@@ -23,6 +23,9 @@ stages:
 # on the runner. `docker cp` instead of a bind mount also works with docker-in-docker on other runners.
 Tests:
   stage: test
+  # The suite takes seconds; a test that hangs shows its stack after 2 minutes (faulthandler_timeout) and the
+  # job ends at 20 minutes instead of holding a shared runner for its 1-hour limit (as on 2026-12-07).
+  timeout: 20 minutes
   rules:
   - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "master"
     when: always
@@ -34,8 +37,9 @@ Tests:
     TEST_CONTAINER: s4hc-tests-$CI_JOB_ID
   script:
   - >
-    docker create --name "$TEST_CONTAINER" python:3.14.8-slim
-    sh -c "cd /src && pip install -q -r requirements.txt && python -m pytest tests -q -p no:cacheprovider"
+    docker create --name "$TEST_CONTAINER" -e PYTHONUNBUFFERED=1 python:3.14.8-slim
+    sh -c "cd /src && pip install -q -r requirements.txt &&
+    python -m pytest tests -q -p no:cacheprovider -o faulthandler_timeout=120 --durations=10"
   - docker cp . "$TEST_CONTAINER:/src"
   - docker start -a "$TEST_CONTAINER"
   # Runs whatever failed above, so no test container is left on the shared runner host.

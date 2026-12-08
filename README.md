@@ -118,6 +118,14 @@ Claude Desktop (`claude_desktop_config.json`):
 }
 ```
 
+## Claude connector on SAP BTP
+
+The same server is the Claude org connector when deployed on SAP BTP Cloud Foundry, like the SAP Cloud ALM
+connector: people sign in at the connector's own XSUAA instance (role collection "S4 MCP Claude"), several
+clients' S/4HANA systems sit behind one connection (`S4HC_TENANT_<NAME>_*`, picked per call with `tenant`,
+never guessed), who may open which client comes from a list per client or the S4 access file in SharePoint,
+and every tool call writes one audit line. Steps, in the BTP cockpit: `docs/BTP_DEPLOY.md`.
+
 ## GenAI Studio deployment
 
 Same as CALM MCP: run `python server.py --http --host 0.0.0.0 --port 8000`, set

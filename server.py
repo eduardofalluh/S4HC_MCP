@@ -44,6 +44,10 @@ from dotenv import load_dotenv
 
 # Before any src.s4hc import: config reads service paths and cache sizes at import time.
 load_dotenv()
+# FastMCP asks PyPI for a newer version of itself when the server starts, before it serves: a call to the
+# internet this server has no reason to make (BTP, CI runners), which delays the start where the internet is
+# slow or closed. Off unless the operator sets FASTMCP_CHECK_FOR_UPDATES.
+os.environ.setdefault("FASTMCP_CHECK_FOR_UPDATES", "off")
 
 from fastmcp import FastMCP  # noqa: E402
 from starlette.middleware import Middleware  # noqa: E402
@@ -162,6 +166,26 @@ def connection_info_mode() -> str:
     return f"MCP={info['mcp_auth']} SAP={info['signed_in_users'] or info['auth_mode']}"
 
 
+def _connector_check(own: dict) -> None:
+    """The Claude connector: every S/4HANA is a client opened with its own communication user, for the
+    people its list or the access file allows; the server's own credentials are never used."""
+    from src.s4hc import access_files, tenants
+
+    log.info("Claude connector sign-in: %s (scope %s); clients: %s", own["url"], own["scope"],
+             ", ".join(sorted(tenants.configured())) or "none yet")
+    for t in tenants.configured().values():
+        if t.missing:
+            log.warning("Client %s is not fully set up: %s not set", t.name, ", ".join(t.missing))
+        if t.access_file and not access_files.ready():
+            log.warning("Client %s has an access file, but S4HC_GRAPH_* / S4HC_ACCESS_SITE are not set: nobody "
+                        "gets in by file", t.name)
+    unused = [k for k in ("S4HC_BASE_URL", "S4HC_USER", "S4HC_PASSWORD", "S4HC_CLIENT_CERT_PEM", "S4HC_CLIENT_CERT",
+                          "S4HC_MCP_API_KEY", "S4HC_ALLOWED_COMPANY_CODES", "S4HC_ALLOWED_COST_CENTERS")
+              if os.getenv(k)]
+    if unused:
+        log.warning("Not used on the Claude connector: %s (each client is S4HC_TENANT_<NAME>_*)", ", ".join(unused))
+
+
 def _startup_check() -> None:
     from src.s4hc.dependencies import connection_info
 
@@ -193,27 +217,52 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=int(os.getenv("MCP_PORT", "8000")))
     args = parser.parse_args()
 
-    _startup_check()
+    from src.s4hc import connector
+    try:
+        own = connector.signin()
+    except RuntimeError as exc:  # a misbound sign-in would open the wrong door: refuse to start
+        log.error("Not starting: %s", exc)
+        sys.exit(1)
+    if own and AUTH_PROVIDER is not None:
+        log.error("Not starting: the Claude connector's sign-in (S4HC_SIGNIN_INSTANCE) can't be combined with "
+                  "S4HC_SAP_AUTH=user_token / principal_propagation or S4HC_OIDC_*")
+        sys.exit(2)
+    if own:
+        _connector_check(own)
+    else:
+        _startup_check()
 
     if args.http:
         no_auth_ok = os.getenv("S4HC_MCP_ALLOW_UNAUTHENTICATED", "false").lower() in ("1", "true", "yes")
-        if not (os.getenv("S4HC_MCP_API_KEY") or AUTH_PROVIDER) and not _is_loopback(args.host) and not no_auth_ok:
+        if not (os.getenv("S4HC_MCP_API_KEY") or AUTH_PROVIDER or own) and not _is_loopback(args.host) \
+                and not no_auth_ok:
             log.error("Refusing to serve /mcp on %s without S4HC_MCP_API_KEY. Set the key, or set "
                       "S4HC_MCP_ALLOW_UNAUTHENTICATED=true if the platform authenticates callers.", args.host)
             sys.exit(2)
         middleware = [Middleware(_OriginGuardMiddleware)]
-        if AUTH_PROVIDER is None:  # with a provider, the API key is one of the accepted bearer tokens
+        if own:
+            # Outermost, so it sees the real Host before _TrustProxyMiddleware rewrites it; its sign-in is the
+            # only way in (no API key).
+            middleware.insert(0, Middleware(connector.ConnectorAuthMiddleware))
+        elif AUTH_PROVIDER is None:  # with a provider, the API key is one of the accepted bearer tokens
             middleware.append(Middleware(_InboundKeyMiddleware))
         if os.getenv("MCP_TRUST_PROXY", "true").lower() in ("1", "true", "yes"):
             middleware.append(Middleware(_TrustProxyMiddleware))
-        if AUTH_PROVIDER is not None:
+        extra: dict = {}
+        if own:
+            # Stateless: any instance answers any call and no session can be replayed by someone else; every
+            # call carries and proves its own sign-in.
+            extra = {"stateless_http": True, "json_response": True}
+            log.info("Claude connector: sign-in required on /mcp, at %s",
+                     os.getenv("S4HC_PUBLIC_URL") or "the Cloud Foundry route")
+        elif AUTH_PROVIDER is not None:
             log.info("OAuth required on /mcp (%s)", connection_info_mode())
         elif os.getenv("S4HC_MCP_API_KEY"):
             log.info("Inbound API key required on /mcp")
         else:
             log.warning("S4HC_MCP_API_KEY not set — /mcp accepts any caller; rely on network/platform auth")
         log.info("Starting S/4HANA Cloud MCP on http://%s:%s/mcp", args.host, args.port)
-        mcp.run(transport="streamable-http", host=args.host, port=args.port, middleware=middleware)
+        mcp.run(transport="streamable-http", host=args.host, port=args.port, middleware=middleware, **extra)
     else:
         log.info("Starting S/4HANA Cloud MCP on stdio")
         mcp.run()

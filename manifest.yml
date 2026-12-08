@@ -1,0 +1,19 @@
+# SAP BTP Cloud Foundry deployment of the SAP S/4HANA Cloud MCP for the Claude connector.
+# Steps: docs/BTP_DEPLOY.md. Holds no secret: each client's credentials are app variables
+# (scripts/btp_set_client.sh, or typed in the cockpit).
+---
+applications:
+  - name: syntax-s4-mcp
+    memory: 512M
+    disk_quota: 1G
+    instances: 1
+    buildpacks:
+      - python_buildpack
+    command: python server.py --http --host 0.0.0.0 --port $PORT
+    health-check-type: port
+    services:
+      - s4-mcp-claude-auth
+    env:
+      S4HC_SIGNIN_INSTANCE: s4-mcp-claude-auth
+      S4HC_ACCESS_FILE: S4 Access.xlsx
+      LOG_LEVEL: INFO

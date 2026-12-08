@@ -6,6 +6,7 @@ import re
 
 from fastmcp import Context, FastMCP
 
+from ..tenants import TenantArg
 from .. import config
 from ..client import S4HCError, parse_entity_types
 from ..dependencies import cached, get_client
@@ -52,7 +53,7 @@ def _service_path(service: str) -> str:
 def register(mcp: FastMCP) -> None:
 
     @mcp.tool()
-    def describe_service(ctx: Context, service: str = "journalentryitem") -> dict:
+    def describe_service(ctx: Context, service: str = "journalentryitem", tenant: TenantArg = None) -> dict:
         """Read $metadata of an S/4HANA Cloud OData service and list its entity
         sets, keys and properties. service = costcenter | journalentryitem |
         plan | gllineitem | profitcenter | glaccount | any released API_*
@@ -80,6 +81,7 @@ def register(mcp: FastMCP) -> None:
         entity_set: str,
         params: dict[str, str] | None = None,
         top: int = 1000,
+        tenant: TenantArg = None,
     ) -> dict:
         """ADMIN / DEVELOPMENT ONLY — disabled unless S4HC_ENABLE_RAW_ODATA=true.
         Generic READ-ONLY OData V2 GET against a released service or a custom
