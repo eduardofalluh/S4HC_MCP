@@ -103,8 +103,12 @@ account wherever S/4HANA allows that ("Each person signs in to a client's SAP", 
      column needed); it wins over `S4HC_ACCESS_FILE` for that client.
 
 9. **The Claude organization admin adds the connector:** claude.ai → Organization settings → Connectors → Add → Custom → Web.
-   - Name: SAP S/4HANA Cloud. URL: `https://<route>/mcp`.
-   - Advanced settings: OAuth Client ID and Client Secret from step 7.
+   - Name: SAP S/4HANA Cloud. URL: `https://<route>/mcp`, with `/mcp` at the end.
+   - Authentication: sign in now (each user signs in through the server's OAuth flow).
+   - **OAuth client: your own client ID and secret**, from step 7, not "Claude's published identity" (CIMD).
+     The connector's sign-in (XSUAA) has no client registration and doesn't read CIMD, so that choice
+     fails with `registration_endpoint_missing` / `cimd_status: not_advertised`.
+   - No request headers: the client ID and secret are never sent as headers (`x-client-id`, …).
    - These sign-in settings can't be edited later. To change them, remove the connector and add it again.
 
 10. **Test alone first.** Connect, sign in, then ask Claude:
