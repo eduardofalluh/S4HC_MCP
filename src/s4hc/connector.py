@@ -14,7 +14,8 @@ never stands in for the role.
 On /mcp a request without such a token gets 401 with where to sign in (RFC 9728), and a
 signed-in person without the role 403. No other credential gets in: not an API key, not
 x-s4hc-* headers, not the server's own communication user. Which client's S/4HANA a
-person may open is decided per call by tenants.py.
+person may open is decided per call by tenants.py. The gate also serves /signin/*, where
+a person signs in to a client's own S/4HANA in their browser (person_signin.py).
 
 The design follows CALM_MCP (src/calm/tenants.py, src/calm/oauth.py), live with Claude.
 """
@@ -45,10 +46,7 @@ def signin() -> dict | None:
     return _signin(os.getenv("S4HC_SIGNIN_INSTANCE", "").strip(), os.getenv("VCAP_SERVICES") or "")
 
 
-@functools.lru_cache(maxsize=8)
-def _signin(name: str, services_json: str) -> dict | None:
-    if not name:
-        return None
+def _credentials(name: str, services_json: str) -> dict:
     try:
         services = json.loads(services_json or "{}")
     except ValueError:
@@ -58,12 +56,31 @@ def _signin(name: str, services_json: str) -> dict | None:
     if len(found) != 1:
         raise RuntimeError(f"S4HC_SIGNIN_INSTANCE is {name}, but that service instance is "
                            f"{'not bound to this app' if not found else 'bound more than once'}.")
-    c = found[0].get("credentials") or {}
+    return found[0].get("credentials") or {}
+
+
+@functools.lru_cache(maxsize=8)
+def _signin(name: str, services_json: str) -> dict | None:
+    if not name:
+        return None
+    c = _credentials(name, services_json)
     url, xsappname, clientid = str(c.get("url") or "").rstrip("/"), c.get("xsappname"), c.get("clientid")
     if not (url.startswith("https://") and xsappname and clientid):
         raise RuntimeError(f"The binding of {name} has no url / xsappname / clientid: is it an XSUAA instance?")
     return {"url": url, "issuer": f"{url}/oauth/token", "xsappname": str(xsappname), "clientid": str(clientid),
             "scope": f"{xsappname}.Claude"}
+
+
+def signin_secret() -> str:
+    """The connector's own client secret (credential type binding-secret), to check who opens a person's
+    sign-in link to a client's S/4HANA (person_signin.py). Read from the binding when needed, never kept."""
+    name = os.getenv("S4HC_SIGNIN_INSTANCE", "").strip()
+    if not name:
+        return ""
+    try:
+        return str(_credentials(name, os.getenv("VCAP_SERVICES") or "").get("clientsecret") or "")
+    except RuntimeError:
+        return ""
 
 
 def on() -> bool:
@@ -193,6 +210,14 @@ def public_mcp_url(headers: dict) -> str:
     return f"{proto}://{host}/mcp"
 
 
+def configured_mcp_url() -> str:
+    """This server's MCP address from its configuration only (S4HC_PUBLIC_URL, else the Cloud Foundry app's one
+    route), never from a request header; "" when neither settles it. For addresses an authorization server sends
+    people back to (person_signin.py)."""
+    url = public_mcp_url({"host": "\0"})
+    return "" if "\0" in url else url
+
+
 def _base(mcp_url: str) -> str:
     return mcp_url[: -len("/mcp")] if mcp_url.endswith("/mcp") else mcp_url
 
@@ -240,6 +265,9 @@ class ConnectorAuthMiddleware:
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
         if path.startswith("/.well-known/oauth-protected-resource"):
             return JSONResponse(metadata(public_mcp_url(headers), own), headers={"Cache-Control": "no-store"})
+        if path.startswith("/signin/"):  # a person signing in to a client's S/4HANA, in their browser
+            from . import person_signin
+            return await person_signin.answer(scope)
         if path.rstrip("/") != "/mcp" or scope.get("method") == "OPTIONS":
             return None
         token = bearer(headers)

@@ -237,6 +237,7 @@ def fake_get(self, url, params=None, headers=None, timeout=None, **kwargs):
     auth = getattr(self, "auth", None)
     if isinstance(auth, AuthBase):  # what requests does in prepare_auth: header-borne credentials
         prepared = PreparedRequest()
+        prepared.url = url  # requests prepares the URL before the auth, which may route on it
         prepared.headers = CaseInsensitiveDict(sent)
         sent, auth = dict(auth(prepared).headers), None
     CALLS.append({"path": u.path, "params": dict(q), "auth": auth, "host": u.netloc,

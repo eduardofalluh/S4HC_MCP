@@ -6,7 +6,7 @@ import time
 from fastmcp import Context, FastMCP
 
 from ..tenants import TenantArg
-from .. import config, tenants
+from .. import config, person_signin, tenants
 from ..client import S4HCError
 from ..dependencies import build_client, connection_info, resolve_connection
 from ..governance import get_scope
@@ -53,8 +53,13 @@ def register(mcp: FastMCP) -> None:
             else:
                 message = ("You have no client's SAP S/4HANA Cloud on this connector yet: ask your project's PM to "
                            "add you to the S4 access file, or the connector's admins.")
+            email = tenants.PERSON.get()
+            everyone = tenants.configured()
+            pending = [n for n in names or [] if everyone[n].signin and not person_signin.signed_in(email, everyone[n])]
             return {"status": "choose_tenant" if names else "no_tenant", "tenants": names or [],
-                    "message": message}
+                    **({"sign_in_needed": pending} if pending else {}), "message": message
+                    + (" Clients in sign_in_needed are read with each person's own SAP account: the first call "
+                       "to one answers with a sign-in link." if pending else "")}
         extra = {"tenants": names} if names is not None else {}
         info = {**connection_info(ctx), **extra}
         scope = get_scope(ctx)

@@ -8,8 +8,8 @@ What you get, the same as the SAP Cloud ALM connector:
 - **An audit line for every tool call:** who, which client, which tool, the outcome. Never the content.
 
 The MCP is read-only (GET only): it never changes anything in a client's S/4HANA. Each client's system is
-opened with that client's communication user. People never sign in to the client's SAP themselves (see "Good
-to know").
+opened with that client's communication user, or, for a client set up for it, with each person's own SAP
+account wherever S/4HANA allows that ("Each person signs in to a client's SAP", below).
 
 ## Before you start
 
@@ -111,6 +111,34 @@ to know").
     - "run s4hc_health": it lists the clients you may use (`tenants`).
     - "run s4hc_health for tenant lutron with live=true": it reads one row from each service of that client.
 
+## Each person signs in to a client's SAP (optional, per client)
+
+Then the client's S/4HANA sees each person, not the communication user, for what S/4HANA allows: journal
+entry items (actuals, company codes), G/L accounts and G/L line items (`SAP_COM_0241`). Cost and profit center
+names and plan data are still read with the client's communication user (`SAP_COM_0087` has no OAuth).
+
+1. **The client's SAP administrator** (apps Communication Systems, Communication Arrangements), as done on
+   Gamma (`docs/AUTHENTICATION.md`, `user_token` setup), with these differences:
+   - a communication system of its own, e.g. `Z_S4_MCP_CONNECTOR`, whose OAuth 2.0 client settings have the
+     redirect `https://<route>/signin/callback`;
+   - an inbound user with authentication OAuth 2.0, a public client (authorization code + PKCE, no secret),
+     e.g. `S4_MCP_CONNECTOR`;
+   - an arrangement on `SAP_COM_0241` with that system and user.
+   Each person needs their own S/4HANA user with the business roles the APIs check.
+2. **The connector's sign-in instance** knows the return address: instance `s4-mcp-claude-auth` → Update →
+   parameters: the content of `deploy/btp/xs-security-claude.json`. It lists
+   `https://syntax-s4-mcp.cfapps.us10-001.hana.ondemand.com/signin/callback`: if `<route>` is another host,
+   change that line first. Once per connector, not per client.
+3. **App variable** `S4HC_TENANT_<NAME>_SIGNIN_CLIENT_ID` = the inbound user's name, then Restart. The
+   communication user's variables stay: they read the names and plan data.
+   Optional: `S4HC_TENANT_<NAME>_SIGNIN_SCOPES` (default the three services' `<SERVICE>_0001`),
+   `S4HC_TENANT_<NAME>_SIGNIN_AUTHORIZE_URL` and `S4HC_TENANT_<NAME>_SIGNIN_TOKEN_URL` (default from the API host).
+4. **What a person sees:** the first time they use that client, Claude shows a sign-in link. It opens the
+   connector's sign-in (usually no prompt), then the client's SAP login; then "Signed in", and they ask
+   Claude again. A link works 10 minutes, once, and only for the person it was made for.
+5. **Keep one instance** (the manifest has `instances: 1`): sign-ins are kept in the app's memory, so a
+   restart or a new deployment means people sign in again, and a second instance wouldn't know them.
+
 ## Day to day
 
 | Task | How |
@@ -128,13 +156,14 @@ to know").
 
 - **Nothing is written to a client's S/4HANA**, so there is nothing to stamp with the person's name: the
   audit line records who read what.
-- **Per-person sign-in to a client's SAP (SSO) isn't built.** S/4HANA Cloud signs people in per person only on
-  communication scenarios that allow OAuth 2.0: `SAP_COM_0087` (cost centers, plan) doesn't, `SAP_COM_0241`
-  does but lacks the cost center and profit center names and plan data (`docs/AUTHENTICATION.md`). It was
-  proven on Gamma on 2026-11-05 (the `user_token` mode); for this connector it is a later step, tested on Gamma first.
+- **Per-person sign-in to a client's SAP** works only on communication scenarios that allow OAuth 2.0:
+  `SAP_COM_0087` (cost centers, plan) doesn't, `SAP_COM_0241` does but lacks the cost center and profit center
+  names and plan data (`docs/AUTHENTICATION.md`), so those stay with the communication user. Proven on Gamma
+  on 2026-11-05 with the `user_token` mode; through this connector, not yet tested live.
 - **Only claude.ai's return address is registered,** so Claude Code in a terminal can't sign in to this connector.
 - **GenAI Studio's connection** is a separate deployment and is unaffected: there `tenant` is refused.
-- **One instance** is enough; the server keeps no session (stateless HTTP), so more instances also work.
+- **One instance** is enough. The server keeps no MCP session (stateless HTTP), but per-person sign-ins to a
+  client's SAP are kept in memory, so with those keep exactly one.
 - **What wasn't tested yet:** a real sign-in with this subaccount's XSUAA, the first cockpit deployment, and a
   real client's S/4HANA through the connector. The tests cover the code with generated keys, a fake
   Microsoft Graph, a fake S/4HANA and a stand-in `cf`.

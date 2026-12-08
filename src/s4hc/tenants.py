@@ -12,6 +12,12 @@ system is configured on the server only, from environment variables, never in co
                                       S4HC_ACCESS_FILE, one file for every client with a Client column
     optional: _LEDGER, _LANGUAGE, _CONTROLLING_AREA (defaults for its calls), and
               _ALLOWED_COMPANY_CODES / _ALLOWED_COST_CENTERS (the data scope, as S4HC_ALLOWED_*)
+    S4HC_TENANT_<NAME>_SIGNIN_CLIENT_ID  each person signs in to its S/4HANA with their own SAP account
+                                      (person_signin.py): its OAuth 2.0 public client. Optional with it:
+                                      _SIGNIN_SCOPES (default: the journal entry item, G/L account and G/L
+                                      line item services' <SERVICE>_0001), _SIGNIN_AUTHORIZE_URL and
+                                      _SIGNIN_TOKEN_URL (default: from its API host). USER / PASSWORD still
+                                      read the services a person's sign-in can't reach.
 
 <NAME> is the client's short name, as in CALM_MCP (S4HC_TENANT_BAUER_AFS_* is "bauer_afs").
 A field is never filled from another client or from the server's own S4HC_* settings.
@@ -34,6 +40,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from typing import Annotated
+from urllib.parse import urlsplit
 
 from pydantic import Field
 
@@ -72,6 +79,15 @@ class Tenant:
     cost_centers: str = ""
     missing: tuple[str, ...] = ()  # what an admin still has to set, by variable name
     own_access_file: bool = False  # access_file is S4HC_TENANT_<NAME>_ACCESS_FILE, not the shared one
+    signin_client_id: str = ""  # each person signs in to its S/4HANA (person_signin.py)
+    signin_scopes: tuple[str, ...] = ()
+    signin_authorize_url: str = ""
+    signin_token_url: str = ""
+    person_services: frozenset[str] = frozenset()  # services read with the person's sign-in, by name
+
+    @property
+    def signin(self) -> bool:
+        return bool(self.signin_client_id)
 
 
 class TenantChoiceNeeded(S4HCError):
@@ -86,6 +102,45 @@ class TenantChoiceNeeded(S4HCError):
             "Tenants": choices,
         }
         super().__init__(f"{self.answer['message']} Choices: {', '.join(choices)}.", "CHOOSE_TENANT")
+
+
+# The services a person's sign-in reaches by default: those of an arrangement whose scenario allows OAuth 2.0
+# (SAP_COM_0241). Cost and profit center masters and plan data are in SAP_COM_0087, Basic / certificate only.
+DEFAULT_SIGNIN_SERVICES = (config.JOURNAL_ITEM_SERVICE, config.GLACCOUNT_SERVICE, config.GLLINEITEM_SERVICE)
+_SCOPE = re.compile(r"^[A-Za-z0-9_.:/-]{1,128}$")
+
+
+def service_name(path: str) -> str:
+    """API_JOURNALENTRYITEMBASIC_SRV for /sap/opu/odata/sap/API_JOURNALENTRYITEMBASIC_SRV."""
+    return path.rstrip("/").rsplit("/", 1)[-1].upper()
+
+
+def _https(url: str) -> bool:
+    parts = urlsplit(url or "")
+    return parts.scheme == "https" and bool(parts.hostname) and not (parts.username or parts.password) \
+        and not parts.query and not parts.fragment
+
+
+def _signin_fields(prefix: str, base: str, get) -> tuple[dict, list[str]]:
+    client_id = get("SIGNIN_CLIENT_ID")
+    if not client_id:
+        return {}, []
+    missing = []
+    scopes = tuple(s for s in re.split(r"[\s,;]+", get("SIGNIN_SCOPES")) if s) \
+        or tuple(f"{service_name(p)}_0001" for p in DEFAULT_SIGNIN_SERVICES)
+    if not all(_SCOPE.match(s) for s in scopes):
+        missing.append(f"{prefix}SIGNIN_SCOPES (scope names such as API_JOURNALENTRYITEMBASIC_SRV_0001)")
+    authorize = get("SIGNIN_AUTHORIZE_URL") or (
+        f"{base.replace('-api.', '.', 1)}/sap/bc/sec/oauth2/authorize" if base else "")
+    token = get("SIGNIN_TOKEN_URL") or (f"{base}/sap/public/bc/sec/oauth2/token" if base else "")
+    for var, url in (("SIGNIN_AUTHORIZE_URL", authorize), ("SIGNIN_TOKEN_URL", token)):
+        if base and not _https(url):
+            missing.append(f"{prefix}{var} (an https address without a query)")
+    if not re.fullmatch(r"[A-Za-z0-9_.@-]{1,128}", client_id):
+        missing.append(f"{prefix}SIGNIN_CLIENT_ID (the OAuth client's name, e.g. its inbound user)")
+    return {"signin_client_id": client_id, "signin_scopes": scopes, "signin_authorize_url": authorize.rstrip("/"),
+            "signin_token_url": token.rstrip("/"),
+            "person_services": frozenset(re.sub(r"_\d{4}$", "", s).upper() for s in scopes)}, missing
 
 
 def norm(name: str) -> str:
@@ -122,6 +177,8 @@ def configured() -> dict[str, Tenant]:
         own_file = access_files.parse_path(get("ACCESS_FILE"))
         user = get("USER")
         missing += [prefix + k for k in ("USER", "PASSWORD") if not os.getenv(prefix + k, "").strip()]
+        signin, signin_missing = _signin_fields(prefix, base, get)
+        missing += signin_missing
         # Read straight from the environment: a secret scanner reads `password=<name>` as a literal password.
         out[name] = Tenant(
             name=name, base_url=base, user=user, password=os.getenv(prefix + "PASSWORD", ""),
@@ -130,7 +187,7 @@ def configured() -> dict[str, Tenant]:
             own_access_file=bool(own_file),
             ledger=get("LEDGER"), language=get("LANGUAGE"), controlling_area=get("CONTROLLING_AREA"),
             company_codes=get("ALLOWED_COMPANY_CODES"), cost_centers=get("ALLOWED_COST_CENTERS"),
-            missing=tuple(missing))
+            missing=tuple(missing), **signin)
     return out
 
 

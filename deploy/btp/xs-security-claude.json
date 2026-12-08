@@ -12,7 +12,8 @@
     { "name": "S4 MCP Claude", "description": "Who may use the SAP S/4HANA Cloud connector in Claude (which clients' S/4HANA each person may open is decided by the MCP's client lists and the S4 access file)", "role-template-references": ["$XSAPPNAME.S4McpClaude"] }
   ],
   "oauth2-configuration": {
-    "redirect-uris": ["https://claude.ai/api/mcp/auth_callback"],
+    "redirect-uris": ["https://claude.ai/api/mcp/auth_callback",
+                      "https://syntax-s4-mcp.cfapps.us10-001.hana.ondemand.com/signin/callback"],
     "grant-types": ["authorization_code", "refresh_token"],
     "credential-types": ["binding-secret"]
   }

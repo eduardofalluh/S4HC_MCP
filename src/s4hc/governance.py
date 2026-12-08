@@ -27,7 +27,7 @@ from fastmcp.server.middleware import Middleware, MiddlewareContext
 from fastmcp.tools.base import ToolResult
 from mcp.types import TextContent
 
-from . import tenants
+from . import connector, person_signin, tenants
 from .client import S4HCError, validate_id
 
 log = logging.getLogger("s4hc-mcp.audit")
@@ -272,6 +272,7 @@ class AuditAndRateLimitMiddleware(Middleware):
         person = tenants.PERSON.set(email)
         chosen_token = None
         tag = "conn=- trusted=False"
+        sap = "-"  # who reached SAP: "person" (their own sign-in, where it reaches) or "technical"
         outcome, t0 = "ok", time.monotonic()
         try:
             try:
@@ -283,6 +284,7 @@ class AuditAndRateLimitMiddleware(Middleware):
                                   structured_content=exc.answer)
             if chosen is not None:
                 tenant = chosen.name
+                sap = "person" if chosen.signin and connector.on() else "technical"
             chosen_token = tenants.CURRENT.set(chosen)
             conn, trusted = rate_limit_key(ctx)
             if trusted:
@@ -293,6 +295,12 @@ class AuditAndRateLimitMiddleware(Middleware):
             if not allowed:
                 outcome = "rate_limited"
                 raise S4HCError("Rate limit exceeded for this connection; retry in a minute", "SAP_RATE_LIMITED")
+            if sap == "person" and await anyio.to_thread.run_sync(person_signin.token_for, email, chosen) is None:
+                # Not signed in to this client's S/4HANA yet: answered with their own link, nothing reaches SAP.
+                answer = person_signin.needed(email, chosen)
+                outcome = "sign_in_needed"
+                return ToolResult(content=[TextContent(type="text", text=json.dumps(answer))],
+                                  structured_content=answer)
             return await call_next(context)
         except S4HCError as exc:  # refused before the tool ran: which client, or the rate limit
             if outcome == "ok":
@@ -307,8 +315,9 @@ class AuditAndRateLimitMiddleware(Middleware):
         finally:
             try:
                 (log.warning if outcome == "rate_limited" else log.info)(
-                    "AUDIT user=%s tenant=%s tool=%s outcome=%s ms=%d %s%s args=%s", user, tenant, name, outcome,
-                    (time.monotonic() - t0) * 1000, tag, f" claimed_caller={claimed}" if claimed else "", scope_args)
+                    "AUDIT user=%s tenant=%s tool=%s outcome=%s ms=%d sap=%s %s%s args=%s", user, tenant, name,
+                    outcome, (time.monotonic() - t0) * 1000, sap, tag, f" claimed_caller={claimed}" if claimed else "",
+                    scope_args)
             except Exception:  # noqa: BLE001 — the audit line never breaks the call
                 log.warning("AUDIT line could not be written")
             if chosen_token is not None:
@@ -339,7 +348,6 @@ def _audit_user(ctx, email: str, caller_identity) -> tuple[str, str | None]:
         return "local", None
     if email:
         return email, None
-    from . import connector
     if connector.on():
         return "not signed in", None
     caller = caller_identity(ctx)

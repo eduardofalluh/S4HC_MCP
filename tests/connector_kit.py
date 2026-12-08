@@ -29,9 +29,12 @@ def jwks(key=KEY, kid: str = "key-1") -> dict:
 
 
 def vcap_services(name: str = INSTANCE, url: str = XSUAA_URL, xsappname: str = XSAPPNAME,
-                  clientid: str = CLIENT_ID, label: str = "xsuaa", copies: int = 1) -> str:
-    one = {"name": name, "label": label, "plan": "application",
-           "credentials": {"url": url, "xsappname": xsappname, "clientid": clientid}}
+                  clientid: str = CLIENT_ID, label: str = "xsuaa", copies: int = 1,
+                  clientsecret: str | None = None) -> str:
+    credentials = {"url": url, "xsappname": xsappname, "clientid": clientid}
+    if clientsecret:
+        credentials["clientsecret"] = clientsecret
+    one = {"name": name, "label": label, "plan": "application", "credentials": credentials}
     return json.dumps({label: [one] * copies})
 
 

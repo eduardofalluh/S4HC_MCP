@@ -82,7 +82,11 @@ def test_descriptor_matches_the_connector():
         f"$XSAPPNAME.{role['name']}"]
     assert "role collection S4 MCP Claude" in (ROOT / "src/s4hc/connector.py").read_text()
     oauth = xs["oauth2-configuration"]
-    assert oauth["redirect-uris"] == ["https://claude.ai/api/mcp/auth_callback"]
+    claude, *own_pages = oauth["redirect-uris"]
+    assert claude == "https://claude.ai/api/mcp/auth_callback"
+    # The connector's own return address, where a person's sign-in to a client's S/4HANA is checked
+    # (person_signin.py): exact https addresses, never a wildcard another app could receive codes on.
+    assert own_pages and all(re.fullmatch(r"https://[a-z0-9.-]+/signin/callback", u) for u in own_pages)
     assert oauth["credential-types"] == ["binding-secret"]
     assert set(oauth["grant-types"]) == {"authorization_code", "refresh_token"}
 
@@ -225,9 +229,23 @@ def test_removing_a_client(cf):
     code, output, calls = cf("--remove", "nhl")
     assert code == 0, output
     fields = ("BASE_URL", "USER", "PASSWORD", "ALLOWED_USERS", "ACCESS_FILE", "ALLOWED_COMPANY_CODES",
-              "ALLOWED_COST_CENTERS", "LEDGER", "LANGUAGE", "CONTROLLING_AREA")  # nothing left for a later client
+              "ALLOWED_COST_CENTERS", "LEDGER", "LANGUAGE", "CONTROLLING_AREA", "SIGNIN_CLIENT_ID", "SIGNIN_SCOPES",
+              "SIGNIN_AUTHORIZE_URL", "SIGNIN_TOKEN_URL")  # nothing left for a later client
     assert calls == [f"[unset-env][syntax-s4-mcp][S4HC_TENANT_NHL_{f}]" for f in fields] + [
         "[restart][syntax-s4-mcp][--strategy][rolling]"]
+    # every variable the server reads for a client
+    read = set(re.findall(r'get\("([A-Z_]+)"\)', (ROOT / "src/s4hc/tenants.py").read_text())) | {"BASE_URL", "PASSWORD"}
+    assert read <= set(fields), read - set(fields)
+
+
+@pytest.mark.skipif(not BASH, reason="needs bash")
+def test_a_client_whose_people_sign_in_themselves(cf):
+    answers = ["acme", "", "", "", "", "", "", "S4_MCP_CONNECTOR"]
+    code, output, calls = cf(stdin="\n".join(answers) + "\n")
+    assert code == 0, output
+    assert calls[0] == "[set-env][syntax-s4-mcp][S4HC_TENANT_ACME_SIGNIN_CLIENT_ID][S4_MCP_CONNECTOR]"
+    code, output, calls = cf(stdin="\n".join(answers[:-1] + ["not a name;"]) + "\n")
+    assert code == 1 and "Sign-in client" in output and calls == []
 
 
 @pytest.mark.skipif(not BASH, reason="needs bash")

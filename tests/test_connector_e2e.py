@@ -1,7 +1,8 @@
 """End-to-end: the real server over Streamable HTTP as the Claude connector on BTP. VCAP_SERVICES binds a
-made-up XSUAA instance, people sign in with tokens signed by a key generated here, two clients are set by
-S4HC_TENANT_* (one by its list, one by the S4 access file read through a fake Microsoft Graph), and the
-S/4HANA side is the fake backend. All of it is injected into the server process via sitecustomize."""
+made-up XSUAA instance, people sign in with tokens signed by a key generated here, three clients are set by
+S4HC_TENANT_* (one by its list, one by the S4 access file read through a fake Microsoft Graph, one whose people
+sign in to its S/4HANA themselves), and the S/4HANA side is the fake backend, with fake token endpoints for the
+connector's XSUAA and that client's S/4HANA. All of it is injected into the server process via sitecustomize."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import sys
 import textwrap
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import pytest
@@ -25,8 +27,10 @@ import e2e_limits
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = os.path.dirname(os.path.abspath(__file__))
-PW = {"lutron": secrets.token_urlsafe(16), "nhl": secrets.token_urlsafe(16)}
+PW = {"lutron": secrets.token_urlsafe(16), "nhl": secrets.token_urlsafe(16), "acme": secrets.token_urlsafe(16)}
 GRAPH_SECRET = secrets.token_urlsafe(24)
+CONNECTOR_SECRET = secrets.token_urlsafe(24)
+ACME_TOKEN_URL = "https://acme-api.s4hana.cloud.sap/sap/public/bc/sec/oauth2/token"
 TOOLS = {"s4hc_health", "list_company_codes", "list_profit_centers", "list_gl_accounts", "list_cost_centers",
          "get_cost_center_actuals", "cost_center_summary", "fiscal_context", "actuals_breakdown", "cost_center_trend",
          "export_actuals_csv", "describe_service", "s4hc_odata_read", "compare_cost_center_periods",
@@ -40,7 +44,7 @@ def _free_port() -> int:
 
 
 SHIM = """
-    import json, sys
+    import base64, json, os, sys
     sys.path.insert(0, {tests!r})
     import requests, fake_s4hc, connector_kit as kit
     import dotenv  # the developer's .env must not configure the server under test
@@ -52,10 +56,12 @@ SHIM = """
     def to_sap(self, url, *args, **kwargs):  # the fake S/4HANA, and what reached it (never a password)
         resp = fake_s4hc.fake_get(self, url, *args, **kwargs)
         call = fake_s4hc.CALLS[-1]
-        auth = call["auth"]
+        auth, sent = call["auth"], str(call["headers"].get("Authorization", ""))
+        user = auth[0] if isinstance(auth, tuple) else (
+            base64.b64decode(sent[6:]).decode().split(":")[0] if sent.startswith("Basic ") else None)
         with open({calls!r}, "a") as f:
-            f.write(json.dumps({{"host": call["host"], "user": auth[0] if isinstance(auth, tuple) else None,
-                                 "bearer": "Bearer" in json.dumps(call["headers"])}}) + "\\n")
+            f.write(json.dumps({{"host": call["host"], "user": user, "bearer": sent.startswith("Bearer "),
+                                 "service": call["path"].split("/")[5]}}) + "\\n")
         return resp
     requests.Session.get = to_sap
 
@@ -80,7 +86,17 @@ SHIM = """
         if url == "https://download.example.com/f":
             return Resp(content=WORKBOOK)
         return Resp(404)
-    def post(url, **kwargs):
+    OWN = json.loads(os.environ["VCAP_SERVICES"])["xsuaa"][0]["credentials"]
+    def post(url, data=None, auth=None, **kwargs):  # Microsoft Graph, the connector's XSUAA, acme's S/4HANA
+        data = dict(data or {{}})
+        if url == kit.XSUAA_URL + "/oauth/token":  # the test signs who opened the link; this hands it back
+            ok = auth == (OWN["clientid"], OWN.get("clientsecret")) and data.get("code_verifier")
+            return Resp(body={{"access_token": data["code"]}}) if ok else Resp(401, {{"error": "invalid_client"}})
+        if url == {acme_token!r}:
+            ok = auth is None and data.get("client_id") == "S4_MCP_CONNECTOR" and data.get("code") == "sap-code" \\
+                and data.get("code_verifier")
+            return Resp(body={{"access_token": "acme-person-token", "expires_in": 3600}}) if ok \\
+                else Resp(400, {{"error": "invalid_grant"}})
         return Resp(body={{"access_token": "graph-access", "expires_in": 3600}})
     requests.get, requests.post = get, post
 """
@@ -90,7 +106,7 @@ def _start(tmp, env_extra: dict, port: int) -> tuple[subprocess.Popen, str, str]
     shim, log, calls = tmp / "shim", tmp / "server.log", tmp / "calls.jsonl"
     shim.mkdir()
     (shim / "sitecustomize.py").write_text(textwrap.dedent(SHIM.format(
-        tests=TESTS, jwks=json.dumps(kit.jwks()), calls=str(calls))))
+        tests=TESTS, jwks=json.dumps(kit.jwks()), calls=str(calls), acme_token=ACME_TOKEN_URL)))
     env = {k: v for k, v in os.environ.items() if not k.startswith(("S4HC_", "VCAP_"))}
     env.update({"PYTHONPATH": str(shim), "LOG_LEVEL": "INFO", **env_extra})
     out = open(log, "w")
@@ -100,7 +116,7 @@ def _start(tmp, env_extra: dict, port: int) -> tuple[subprocess.Popen, str, str]
 
 
 CONNECTOR_ENV = {
-    "S4HC_SIGNIN_INSTANCE": kit.INSTANCE, "VCAP_SERVICES": kit.vcap_services(),
+    "S4HC_SIGNIN_INSTANCE": kit.INSTANCE, "VCAP_SERVICES": kit.vcap_services(clientsecret=CONNECTOR_SECRET),
     "VCAP_APPLICATION": json.dumps({"application_uris": [kit.ROUTE]}),
     "S4HC_ACCESS_FILE": "S4 Access.xlsx", "S4HC_ACCESS_SITE": kit.ACCESS_SITE,
     "S4HC_GRAPH_TENANT_ID": "11111111-2222-3333-4444-555555555555",
@@ -109,6 +125,10 @@ CONNECTOR_ENV = {
     "S4HC_TENANT_LUTRON_PASSWORD": PW["lutron"], "S4HC_TENANT_LUTRON_ALLOWED_USERS": "@example.com",
     "S4HC_TENANT_NHL_BASE_URL": "https://nhl-api.s4hana.cloud.sap", "S4HC_TENANT_NHL_USER": "comm_nhl",
     "S4HC_TENANT_NHL_PASSWORD": PW["nhl"],  # people by the S4 access file only
+    # Each person signs in to its S/4HANA; its communication user reads the rest.
+    "S4HC_TENANT_ACME_BASE_URL": "https://acme-api.s4hana.cloud.sap", "S4HC_TENANT_ACME_USER": "comm_acme",
+    "S4HC_TENANT_ACME_PASSWORD": PW["acme"], "S4HC_TENANT_ACME_ALLOWED_USERS": "ana@example.net, lee@example.net",
+    "S4HC_TENANT_ACME_SIGNIN_CLIENT_ID": "S4_MCP_CONNECTOR",
 }
 
 
@@ -211,7 +231,7 @@ def test_the_named_client_with_its_own_user(server):
     out = mcp(server, "pat@example.com", "list_company_codes", tenant="nhl")
     assert out["count"] == 2
     calls = sap_calls(server)[before:]
-    assert calls and all(c == {"host": "nhl-api.s4hana.cloud.sap", "user": "comm_nhl", "bearer": False}
+    assert calls and all((c["host"], c["user"], c["bearer"]) == ("nhl-api.s4hana.cloud.sap", "comm_nhl", False)
                          for c in calls)
 
 
@@ -242,8 +262,81 @@ def test_one_audit_line_per_call_without_content(server):
     assert any("AUDIT user=pat@example.com tenant=- tool=list_company_codes outcome=choose_tenant" in a
                for a in audit)
     assert any("AUDIT user=kim@example.net tenant=nhl tool=list_company_codes outcome=failed" in a for a in audit)
-    for secret in (*PW.values(), GRAPH_SECRET, "graph-access", "Syntax CA"):
+    for secret in (*PW.values(), GRAPH_SECRET, CONNECTOR_SECRET, "graph-access", "acme-person-token", "Syntax CA"):
         assert secret not in log
+
+
+# ------------------------------------------------------------ each person signs in to a client's S/4HANA
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def browse(server, url):
+    """What a browser gets for a page of the connector: (status, Location, body), redirects not followed."""
+    local = url.replace(f"https://{kit.ROUTE}", server["url"])
+    assert local.startswith(server["url"] + "/signin/"), url
+    try:
+        with urllib.request.build_opener(_NoRedirect).open(local, timeout=10) as resp:
+            return resp.status, resp.headers.get("Location"), resp.read().decode()
+    except urllib.error.HTTPError as err:
+        return err.code, err.headers.get("Location"), err.read().decode()
+
+
+def _query(url):
+    return {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).items()}
+
+
+def sign_in(server, link, opened_by):
+    """Open the link, sign in at the connector (as opened_by) and at acme's S/4HANA: the last page."""
+    status, to, _ = browse(server, link)
+    assert status == 302 and to.startswith(f"{kit.XSUAA_URL}/oauth/authorize?")
+    who = _query(to)
+    callback = f"https://{kit.ROUTE}/signin/callback?" + urllib.parse.urlencode(
+        {"code": kit.token(opened_by), "state": who["state"]})
+    status, to, body = browse(server, callback)
+    if status != 302:
+        return status, body
+    assert to.startswith("https://acme.s4hana.cloud.sap/sap/bc/sec/oauth2/authorize?")
+    sap = _query(to)
+    assert sap["client_id"] == "S4_MCP_CONNECTOR" and sap["code_challenge_method"] == "S256"
+    assert sap["redirect_uri"] == f"https://{kit.ROUTE}/signin/callback"
+    status, _, body = browse(server, f"https://{kit.ROUTE}/signin/callback?" + urllib.parse.urlencode(
+        {"code": "sap-code", "state": sap["state"]}))
+    return status, body
+
+
+def test_a_person_signs_in_to_the_clients_own_sap(server):
+    before = len(sap_calls(server))
+    out = mcp(server, "ana@example.net", "list_cost_centers", company_code="1010")  # acme: her one client
+    assert out["status"] == "sign_in_needed" and out["Tenant"] == "acme"
+    assert len(sap_calls(server)) == before  # nothing reached SAP
+    link = out["Sign In Link"]
+    status, body = sign_in(server, link, "ana@example.net")
+    assert status == 200 and "Signed in to acme" in body
+    assert browse(server, link)[0] == 400  # the link worked once
+    out = mcp(server, "ana@example.net", "list_cost_centers", company_code="1010")
+    assert out["count"] == 3
+    mcp(server, "ana@example.net", "list_company_codes", tenant="acme")
+    calls = sap_calls(server)[before:]
+    assert {c["host"] for c in calls} == {"acme-api.s4hana.cloud.sap"}
+    je = [c for c in calls if c["service"] == "API_JOURNALENTRYITEMBASIC_SRV"]
+    cc = [c for c in calls if c["service"] == "API_COSTCENTER_SRV"]
+    assert je and all(c["bearer"] and c["user"] is None for c in je)  # as herself
+    assert cc and all(c["user"] == "comm_acme" and not c["bearer"] for c in cc)  # no OAuth there
+    time.sleep(0.2)
+    log = open(server["log"]).read()
+    assert "AUDIT user=ana@example.net tenant=acme tool=signin outcome=signed in" in log
+    assert any("tenant=acme tool=list_cost_centers outcome=ok" in line and "sap=person" in line
+               for line in log.splitlines())
+
+
+def test_a_link_opened_by_someone_else_signs_nobody_in(server):
+    link = mcp(server, "lee@example.net", "list_company_codes")["Sign In Link"]
+    status, body = sign_in(server, link, "ana@example.net")
+    assert status == 403 and "made for someone else" in body
+    assert mcp(server, "lee@example.net", "list_company_codes")["status"] == "sign_in_needed"
 
 
 # ------------------------------------------------------------ a misbound sign-in
