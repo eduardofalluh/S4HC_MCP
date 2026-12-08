@@ -839,15 +839,17 @@ def _serve(tmp_path_factory, extra_env):
     env.update({"PYTHONPATH": str(shim), "LOG_LEVEL": "WARNING", "S4HC_BASE_URL": "https://my-api.s4hana.cloud.sap",
                 "S4HC_USER": "comm_user", "S4HC_PASSWORD": RUN["basic_pw"],
                 "S4HC_PUBLIC_URL": f"http://127.0.0.1:{port}", **extra_env})
+    # Into a file, never a pipe nobody reads: a full pipe blocks the server (test_http_e2e.py, server_url).
+    log_path = tmp_path_factory.mktemp("server-log") / "server.log"
     proc = subprocess.Popen([sys.executable, "server.py", "--http", "--port", str(port)], cwd=ROOT, env=env,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                            stdout=subprocess.DEVNULL, stderr=open(log_path, "w"), text=True)
     for _ in range(100):
         try:
             socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
             break
         except OSError:
             if proc.poll() is not None:
-                pytest.fail("server exited: " + proc.stderr.read())
+                pytest.fail("server exited: " + log_path.read_text())
             time.sleep(0.2)
     return proc, f"http://127.0.0.1:{port}"
 
@@ -866,21 +868,21 @@ def test_http_oidc_challenge_metadata_and_tokens(oidc_server):
     from test_http_e2e import call
     mcp = f"{oidc_server}/mcp"
     r = requests.post(mcp, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-                      headers={"Accept": "application/json, text/event-stream"})
+                      headers={"Accept": "application/json, text/event-stream"}, timeout=10)
     assert r.status_code == 401 and "resource_metadata=" in r.headers.get("WWW-Authenticate", "")
-    prm = requests.get(f"{oidc_server}/.well-known/oauth-protected-resource/mcp").json()
+    prm = requests.get(f"{oidc_server}/.well-known/oauth-protected-resource/mcp", timeout=10).json()
     assert prm["authorization_servers"] == [ISSUER] and prm["resource"] == mcp
     out = call(mcp, "list_company_codes", headers={"Authorization": f"Bearer {user_jwt('alice')}"})
     assert out["count"] == 2
     wrong_aud = KEYS.create_token(subject="alice", issuer=ISSUER, audience="other-app!t1")
     r = requests.post(mcp, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-                      headers={"Accept": "application/json, text/event-stream", "Authorization": f"Bearer {wrong_aud}"})
+                      headers={"Accept": "application/json, text/event-stream", "Authorization": f"Bearer {wrong_aud}"}, timeout=10)
     assert r.status_code == 401
     assert call(mcp, "s4hc_health", headers={"Authorization": f"Bearer {RUN['api_key']}"})["mcp_auth"] == "oidc"
     # Clients set up for the API key alone send it as x-api-key; that keeps working with OIDC on.
     assert call(mcp, "list_company_codes", headers={"x-api-key": RUN["api_key"]})["count"] == 2
     r = requests.post(mcp, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-                      headers={"Accept": "application/json, text/event-stream", "x-api-key": RUN["api_key"] + "x"})
+                      headers={"Accept": "application/json, text/event-stream", "x-api-key": RUN["api_key"] + "x"}, timeout=10)
     assert r.status_code == 401
 
 
@@ -917,10 +919,10 @@ def sap_oauth_server(tmp_path_factory):
 
 def test_http_sap_oauth_advertises_s4hana_sign_in(sap_oauth_server):
     import requests
-    prm = requests.get(f"{sap_oauth_server}/.well-known/oauth-protected-resource/mcp").json()
+    prm = requests.get(f"{sap_oauth_server}/.well-known/oauth-protected-resource/mcp", timeout=10).json()
     assert [a.rstrip("/") for a in prm["authorization_servers"]] == [sap_oauth_server]  # this server describes S/4HANA's AS
     assert meta_issuer_matches(sap_oauth_server)
-    meta = requests.get(f"{sap_oauth_server}/.well-known/oauth-authorization-server").json()
+    meta = requests.get(f"{sap_oauth_server}/.well-known/oauth-authorization-server", timeout=10).json()
     assert meta["authorization_endpoint"] == "https://my.s4hana.cloud.sap/sap/bc/sec/oauth2/authorize"
     # S/4HANA Cloud signs business users in with public PKCE clients: the /sap/public/ token endpoint,
     # no client secret (as on a live tenant with the MCP Inspector, 2026-11-05).
@@ -929,10 +931,10 @@ def test_http_sap_oauth_advertises_s4hana_sign_in(sap_oauth_server):
     assert meta["code_challenge_methods_supported"] == ["S256"]
     assert meta["scopes_supported"] == ["API_JOURNALENTRYITEMBASIC_SRV_0001"]
     r = requests.post(f"{sap_oauth_server}/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-                      headers={"Accept": "application/json, text/event-stream"})
+                      headers={"Accept": "application/json, text/event-stream"}, timeout=10)
     assert r.status_code == 401
 
 
 def meta_issuer_matches(base):
     import requests
-    return requests.get(f"{base}/.well-known/oauth-authorization-server").json()["issuer"] == base
+    return requests.get(f"{base}/.well-known/oauth-authorization-server", timeout=10).json()["issuer"] == base
