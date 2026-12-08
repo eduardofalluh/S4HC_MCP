@@ -143,6 +143,45 @@ names and plan data are still read with the client's communication user (`SAP_CO
 5. **Keep one instance** (the manifest has `instances: 1`): sign-ins are kept in the app's memory, so a
    restart or a new deployment means people sign in again, and a second instance wouldn't know them.
 
+## A private cloud (RISE) or on-premise client
+
+Such a client is reached through a BTP destination, normally OnPremise through the client's Cloud Connector,
+instead of a public cloud `-api` host and password. The same six OData services are used; on private cloud all
+of them can run as each person.
+
+1. **Once for the connector:** in space `mcp`, create a `destination` (plan lite) and a `connectivity` (plan lite)
+   instance and bind both to `syntax-s4-mcp` (Instances → Create, then the app's Service Bindings). You need
+   Destination Administrator and Cloud Connector Administrator on the subaccount.
+2. **The client's Basis team:**
+   - installs a Cloud Connector and connects it to this subaccount with its own Location ID, exposing the
+     system's `/sap/opu/odata/sap/` (ideally only the six service paths below);
+   - activates the services in `/IWFND/MAINT_SERVICE` (system alias LOCAL): `API_JOURNALENTRYITEMBASIC_SRV`,
+     `API_COSTCENTER_SRV`, `API_PROFITCENTER_SRV`, `API_GLACCOUNTINCHARTOFACCOUNTS_SRV`, `API_GLACCOUNTLINEITEM`,
+     `API_FINPLANNINGENTRYITEM_SRV`;
+   - for one shared user: a technical user with a role holding `S_SERVICE` for them and the finance display
+     authorizations;
+   - for each person as themselves (principal propagation): named users with that role whose e-mail matches
+     their Syntax login, the Cloud Connector's CA trusted in STRUST, `login/certificate_mapping_rulebased = 1`
+     and a CERTRULE rule mapping the certificate to the user, and the Cloud Connector's principal propagation
+     set up for the subaccount.
+3. **A BTP destination** (Connectivity → Destinations): URL `http://<virtual host>:<port>` (http, the Cloud
+   Connector encrypts the tunnel), Proxy Type `OnPremise`, Location ID if any, property `sap-client` if needed, and
+   - shared user: Authentication `BasicAuthentication` with the technical user, or
+   - each person: Authentication `PrincipalPropagation`.
+4. **App variables, then Restart** (no BASE_URL, USER or PASSWORD for this client; the destination holds them):
+
+   | Variable | Value |
+   |---|---|
+   | `S4HC_TENANT_<NAME>_DESTINATION` | the shared-user destination's name, or |
+   | `S4HC_TENANT_<NAME>_USER_DESTINATION` | the principal propagation destination's name (set only one) |
+   | `S4HC_TENANT_<NAME>_ALLOWED_USERS` | as for any client (or the S4 access file) |
+
+5. **Test:** "run s4hc_health for tenant <name> with live=true". A failing service says whether the SAP user lacks
+   the authorization or the service isn't active / exposed.
+
+With a shared user, SAP can't tell people apart: the list (or access file) and `ALLOWED_COMPANY_CODES` are then
+the only separation. With `USER_DESTINATION` nothing ever falls back to a shared user.
+
 ## Day to day
 
 | Task | How |

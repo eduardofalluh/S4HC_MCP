@@ -86,6 +86,7 @@ class Connection:
     password: str | None
     cert: str | tuple[str, str] | None
     source: str  # header | env | oauth2 | destination | principal_propagation | user_token | tenant | tenant_person
+    #               | tenant_destination | tenant_propagated
     identity: str = ""  # non-secret identity, for sources whose credential is a token
     tenant: str = ""  # the client (tenants.py) whose communication user this is
     headers: Callable[[], dict[str, str]] | None = field(default=None, compare=False, repr=False)
@@ -95,7 +96,7 @@ class Connection:
     @property
     def per_call(self) -> bool:
         """Credentials bound to one signed-in user's current token: never cached."""
-        return self.source in ("principal_propagation", "user_token")
+        return self.source in ("principal_propagation", "user_token", "tenant_propagated")
 
     @property
     def fingerprint(self) -> str:
@@ -254,9 +255,32 @@ def _tenant_connection(ctx: Context | None, chosen: tenants.Tenant | None) -> Co
                         "x-s4hc-base-url / x-s4hc-user / x-s4hc-password are not accepted", "NOT_CONFIGURED")
     if chosen is None:
         raise S4HCError("No client's SAP S/4HANA Cloud was chosen for this call: pass tenant", "NO_TENANT")
+    if chosen.user_destination:
+        return _propagated_connection(chosen)
+    if chosen.destination:
+        from . import sap_auth
+        dest = chosen.destination
+        return Connection("", None, None, None, "tenant_destination", identity=f"{chosen.name}|{dest}",
+                          tenant=chosen.name, target=lambda: sap_auth.destination_service().resolve(dest))
     if chosen.signin and connector.on():
         return _person_connection(chosen)
     return Connection(chosen.base_url, chosen.user, chosen.password, None, "tenant", tenant=chosen.name)
+
+
+def _propagated_connection(chosen: tenants.Tenant) -> Connection:
+    """A private cloud / on-premise client read as each person: their verified connector sign-in goes to the BTP
+    destination, which turns it into their own SAP user (principal propagation through the Cloud Connector).
+    No person, no call: nothing falls back to a shared SAP user, and sap_auth refuses a destination that isn't
+    a per-user one."""
+    from . import sap_auth
+
+    email, token = tenants.PERSON.get(), tenants.PERSON_TOKEN.get()
+    if not (connector.on() and email and token):
+        raise S4HCError(f'The SAP of "{chosen.name}" is read as each signed-in person: sign in to the SAP S/4HANA '
+                        "Cloud connector. Nothing falls back to a shared SAP user.", "UNAUTHORIZED_SCOPE")
+    dest = chosen.user_destination
+    return Connection("", None, None, None, "tenant_propagated", identity=f"{chosen.name}|{dest}|{email}",
+                      tenant=chosen.name, target=lambda: sap_auth.destination_service().resolve(dest, user_jwt=token))
 
 
 def _person_connection(chosen: tenants.Tenant) -> Connection:
@@ -371,7 +395,8 @@ def rate_limit_key(ctx: Context | None = None) -> tuple[str, bool]:
     if subject:
         key = hmac.new(_FINGERPRINT_KEY, f"{key}\0{subject}".encode(), hashlib.sha256).hexdigest()[:32]
     # Server-configured identities, and users whose token this server verified itself.
-    if conn.source in ("env", "oauth2", "destination", "principal_propagation", "tenant", "tenant_person"):
+    if conn.source in ("env", "oauth2", "destination", "principal_propagation", "tenant", "tenant_person",
+                       "tenant_destination", "tenant_propagated"):
         return key, True
     with _lock:
         return key, conn.fingerprint in _verified
@@ -408,10 +433,16 @@ def connection_info(ctx: Context | None = None) -> dict[str, Any]:
 
     modes = {"header": "header-basic", "oauth2": "oauth2-client-credentials", "destination": "btp-destination",
              "principal_propagation": "principal-propagation", "user_token": "sap-user-token",
-             "tenant_person": "person-sign-in"}
+             "tenant_person": "person-sign-in", "tenant_destination": "btp-destination",
+             "tenant_propagated": "principal-propagation"}
     try:
         conn = resolve_connection(ctx)
-        base_url = conn.base_url or f"<from BTP destination {_destination_name()}>"
+        if conn.base_url:
+            base_url = conn.base_url
+        elif conn.source in ("tenant_destination", "tenant_propagated"):
+            base_url = f"<from BTP destination {conn.identity.split('|')[1]}>"
+        else:
+            base_url = f"<from BTP destination {_destination_name()}>"
         if conn.source in modes:
             auth_mode = modes[conn.source]
         elif conn.cert:
@@ -440,7 +471,12 @@ def connection_info(ctx: Context | None = None) -> dict[str, Any]:
             per_user_error = str(exc)
     chosen = tenants.current()
     person = None
-    if chosen is not None and chosen.signin and connector.on():
+    if chosen is not None and chosen.user_destination:
+        person = {"your_sap_user": "every service, through BTP destination " + chosen.user_destination,
+                  "shared_user": "none"}
+    elif chosen is not None and chosen.destination:
+        person = {"shared_user": "every service, through BTP destination " + chosen.destination}
+    elif chosen is not None and chosen.signin and connector.on():
         person = {"your_sap_sign_in": sorted(chosen.person_services),
                   "communication_user": "every other service (cost and profit center names, plan data)"}
     return {

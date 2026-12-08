@@ -86,7 +86,16 @@ def register(mcp: FastMCP) -> None:
                 check["ok"] = True
             except S4HCError as exc:
                 check.update(ok=False, error=str(exc))
-                if "entity_sets" in check and exc.code == "SAP_FORBIDDEN":
+                chosen = tenants.current()
+                if chosen is not None and (chosen.destination or chosen.user_destination):
+                    if exc.code == "SAP_FORBIDDEN":
+                        check["hint"] = ("The SAP user (shared, or yours through principal propagation) lacks the "
+                                         "authorization for this service: its role needs S_SERVICE for it and the "
+                                         "finance display authorizations.")
+                    elif exc.code == "SAP_NOT_FOUND":
+                        check["hint"] = ("The service isn't reachable on that system: activate it in "
+                                         "/IWFND/MAINT_SERVICE, and expose /sap/opu/odata/sap/ in the Cloud Connector.")
+                elif "entity_sets" in check and exc.code == "SAP_FORBIDDEN":
                     check["hint"] = ("Metadata is readable but data access is not: the communication "
                                      "arrangement for this service is missing for this user.")
             checks[name] = check

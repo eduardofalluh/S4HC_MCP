@@ -230,7 +230,8 @@ def test_removing_a_client(cf):
     assert code == 0, output
     fields = ("BASE_URL", "USER", "PASSWORD", "ALLOWED_USERS", "ACCESS_FILE", "ALLOWED_COMPANY_CODES",
               "ALLOWED_COST_CENTERS", "LEDGER", "LANGUAGE", "CONTROLLING_AREA", "SIGNIN_CLIENT_ID", "SIGNIN_SCOPES",
-              "SIGNIN_AUTHORIZE_URL", "SIGNIN_TOKEN_URL")  # nothing left for a later client
+              "SIGNIN_AUTHORIZE_URL", "SIGNIN_TOKEN_URL", "DESTINATION",
+              "USER_DESTINATION")  # nothing left for a later client
     assert calls == [f"[unset-env][syntax-s4-mcp][S4HC_TENANT_NHL_{f}]" for f in fields] + [
         "[restart][syntax-s4-mcp][--strategy][rolling]"]
     # every variable the server reads for a client
@@ -255,7 +256,9 @@ def test_printing_the_cockpit_variables_needs_no_cf(cf):
     names = re.findall(r"S4HC_TENANT_\w+", output)
     assert {"S4HC_TENANT_NEW_FOUND_GOLD_BASE_URL", "S4HC_TENANT_NEW_FOUND_GOLD_USER",
             "S4HC_TENANT_NEW_FOUND_GOLD_PASSWORD"} <= set(names)
-    assert tenants._URL_VAR.match("S4HC_TENANT_NEW_FOUND_GOLD_BASE_URL").group(1).lower() == "new_found_gold"
+    for var in ("BASE_URL", "DESTINATION", "USER_DESTINATION"):
+        assert tenants._client_of(f"S4HC_TENANT_NEW_FOUND_GOLD_{var}").lower() == "new_found_gold"
+        assert f"S4HC_TENANT_NEW_FOUND_GOLD_{var}" in names
 
 
 @pytest.mark.skipif(not BASH, reason="needs bash")
@@ -286,3 +289,13 @@ def test_the_script_takes_the_hosts_the_server_takes(cf):
     code, output, calls = cf(stdin="nhl\nhttps://my123456-api.s4hana.ondemand.com\n\n\n\n\n\n")
     assert code == 0, output
     assert calls[0] == "[set-env][syntax-s4-mcp][S4HC_TENANT_NHL_BASE_URL][https://my123456-api.s4hana.ondemand.com]"
+
+
+@pytest.mark.skipif(not BASH, reason="needs bash")
+def test_a_private_cloud_client_through_a_destination(cf):
+    answers = ["rise", "", "", "", "", "", "", "", "", "RISE_S4_PP"]
+    code, output, calls = cf(stdin="\n".join(answers) + "\n")
+    assert code == 0, output
+    assert calls[0] == "[set-env][syntax-s4-mcp][S4HC_TENANT_RISE_USER_DESTINATION][RISE_S4_PP]"
+    code, output, calls = cf(stdin="\n".join(answers[:-2] + ["bad name;", ""]) + "\n")
+    assert code == 1 and "Destination" in output and calls == []

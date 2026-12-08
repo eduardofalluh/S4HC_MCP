@@ -7,7 +7,7 @@
 # The password is typed at a hidden prompt: never into a chat, a file or your shell history.
 set -euo pipefail
 APP="${S4_MCP_APP:-syntax-s4-mcp}"
-FIELDS="BASE_URL USER PASSWORD ALLOWED_USERS ACCESS_FILE ALLOWED_COMPANY_CODES ALLOWED_COST_CENTERS LEDGER LANGUAGE CONTROLLING_AREA SIGNIN_CLIENT_ID SIGNIN_SCOPES SIGNIN_AUTHORIZE_URL SIGNIN_TOKEN_URL"
+FIELDS="BASE_URL USER PASSWORD ALLOWED_USERS ACCESS_FILE ALLOWED_COMPANY_CODES ALLOWED_COST_CENTERS LEDGER LANGUAGE CONTROLLING_AREA SIGNIN_CLIENT_ID SIGNIN_SCOPES SIGNIN_AUTHORIZE_URL SIGNIN_TOKEN_URL DESTINATION USER_DESTINATION"
 
 upper() { printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_'; }
 check_name() { [[ "$1" =~ ^[A-Z0-9][A-Z0-9_]{1,39}$ ]] || { echo "Name: letters, digits and _ only, as in CALM (e.g. lutron, bauer_afs)."; exit 1; }; }
@@ -26,6 +26,11 @@ Type each value there yourself, then restart the app.
   S4HC_TENANT_${NAME}_ALLOWED_COMPANY_CODES  optional: limit it to these company codes, comma separated
   S4HC_TENANT_${NAME}_SIGNIN_CLIENT_ID  optional: each person signs in to its SAP with their own account,
                                      through this OAuth 2.0 public client of its S/4HANA (docs/BTP_DEPLOY.md)
+
+  A private cloud (RISE) or on-premise client, through its Cloud Connector, instead of the first three:
+  S4HC_TENANT_${NAME}_DESTINATION       a BTP destination with one SAP user for everyone on its list, or
+  S4HC_TENANT_${NAME}_USER_DESTINATION  a BTP destination that signs each person in as themselves
+                                     (PrincipalPropagation); set only one of them (docs/BTP_DEPLOY.md)
 TXT
   exit 0
 fi
@@ -51,12 +56,17 @@ read -rp "Who may use it (emails and/or @domains, comma separated): " users
 read -rp "Limit to company codes (comma separated): " codes
 read -rp "A file of its own in the access site instead of the shared one (e.g. lutron/S4 Access.xlsx): " file || file=""
 read -rp "People sign in to its SAP themselves: its OAuth 2.0 public client (Enter: no): " signin || signin=""
+read -rp "Private cloud / on-premise: BTP destination with one SAP user (Enter: none): " dest || dest=""
+read -rp "Private cloud / on-premise: BTP destination for each person's own user (Enter: none): " udest || udest=""
 
 [ -z "$url" ] || [[ "$url" =~ ^https://[a-z0-9][a-z0-9.-]*-api\.s4hana\.(cloud\.sap|ondemand\.com)$ ]] || { echo "API host: the -api address, e.g. https://my123456-api.s4hana.cloud.sap"; exit 1; }
 [ -z "$user" ] || [[ "$user" =~ ^[A-Za-z0-9_.@-]{1,64}$ ]] || { echo "Communication user: letters, digits and _ . @ - only."; exit 1; }
 [ -z "$users" ] || [ "$users" = "-" ] || [[ "$users" =~ ^[A-Za-z0-9@._+,[:space:]-]+$ ]] || { echo "Who may use it: emails and/or @domains, comma separated."; exit 1; }
 [ -z "$codes" ] || [ "$codes" = "-" ] || [[ "$codes" =~ ^[A-Za-z0-9]+([[:space:]]*,[[:space:]]*[A-Za-z0-9]+)*$ ]] || { echo "Company codes: e.g. 1710, 1720"; exit 1; }
 [ -z "$file" ] || [ "$file" = "-" ] || { [[ "$file" =~ ^[A-Za-z0-9][A-Za-z0-9\ ._/-]*\.xlsx$ ]] && [[ "$file" != *..* ]]; } || { echo "Access file: its path in the access site, e.g. lutron/S4 Access.xlsx"; exit 1; }
+for d in "$dest" "$udest"; do
+  [ -z "$d" ] || [ "$d" = "-" ] || [[ "$d" =~ ^[A-Za-z0-9_-]{1,200}$ ]] || { echo "Destination: its name in the BTP subaccount (letters, digits, _ and -)."; exit 1; }
+done
 [ -z "$signin" ] || [ "$signin" = "-" ] || [[ "$signin" =~ ^[A-Za-z0-9_.@-]{1,128}$ ]] || { echo "Sign-in client: its name in the client's S/4HANA, e.g. S4_MCP_CONNECTOR"; exit 1; }
 
 changed=0
@@ -78,6 +88,8 @@ set_var ALLOWED_USERS "$users"
 set_var ALLOWED_COMPANY_CODES "$codes"
 set_var ACCESS_FILE "$file"
 set_var SIGNIN_CLIENT_ID "$signin"
+set_var DESTINATION "$dest"
+set_var USER_DESTINATION "$udest"
 unset password
 [ "$changed" = 1 ] || { echo "Nothing to change."; exit 0; }
 cf restart "$APP" --strategy rolling >/dev/null
