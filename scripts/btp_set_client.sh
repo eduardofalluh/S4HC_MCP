@@ -64,6 +64,9 @@ read -rp "Private cloud / on-premise: BTP destination for each person's own user
 [ -z "$users" ] || [ "$users" = "-" ] || [[ "$users" =~ ^[A-Za-z0-9@._+,[:space:]-]+$ ]] || { echo "Who may use it: emails and/or @domains, comma separated."; exit 1; }
 [ -z "$codes" ] || [ "$codes" = "-" ] || [[ "$codes" =~ ^[A-Za-z0-9]+([[:space:]]*,[[:space:]]*[A-Za-z0-9]+)*$ ]] || { echo "Company codes: e.g. 1710, 1720"; exit 1; }
 [ -z "$file" ] || [ "$file" = "-" ] || { [[ "$file" =~ ^[A-Za-z0-9][A-Za-z0-9\ ._/-]*\.xlsx$ ]] && [[ "$file" != *..* ]]; } || { echo "Access file: its path in the access site, e.g. lutron/S4 Access.xlsx"; exit 1; }
+if [ -n "$dest" ] && [ "$dest" != "-" ] && [ -n "$udest" ] && [ "$udest" != "-" ]; then
+  echo "Destination: give one of them, the shared-user one or the per-person one, not both."; exit 1
+fi
 for d in "$dest" "$udest"; do
   [ -z "$d" ] || [ "$d" = "-" ] || [[ "$d" =~ ^[A-Za-z0-9_-]{1,200}$ ]] || { echo "Destination: its name in the BTP subaccount (letters, digits, _ and -)."; exit 1; }
 done

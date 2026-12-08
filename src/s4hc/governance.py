@@ -270,8 +270,7 @@ class AuditAndRateLimitMiddleware(Middleware):
         email = await anyio.to_thread.run_sync(tenants.caller_email, ctx)
         user, claimed = _audit_user(ctx, email, caller_identity)
         person = tenants.PERSON.set(email)
-        person_token = tenants.PERSON_TOKEN.set(
-            await anyio.to_thread.run_sync(tenants.caller_token, ctx) if email else "")
+        person_token = tenants.PERSON_TOKEN.set("")  # filled below only for a client that propagates it
         chosen_token = None
         tag = "conn=- trusted=False"
         sap = "-"  # who reached SAP: "person" (their own sign-in, where it reaches) or "technical"
@@ -287,6 +286,8 @@ class AuditAndRateLimitMiddleware(Middleware):
             if chosen is not None:
                 tenant = chosen.name
                 sap = "person" if chosen.per_person and connector.on() else "technical"
+                if chosen.user_destination and email:
+                    tenants.PERSON_TOKEN.set(await anyio.to_thread.run_sync(tenants.caller_token, ctx))
             chosen_token = tenants.CURRENT.set(chosen)
             conn, trusted = rate_limit_key(ctx)
             if trusted:
