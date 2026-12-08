@@ -270,6 +270,7 @@ class AuditAndRateLimitMiddleware(Middleware):
         email = await anyio.to_thread.run_sync(tenants.caller_email, ctx)
         user, claimed = _audit_user(ctx, email, caller_identity)
         person = tenants.PERSON.set(email)
+        person_token = tenants.PERSON_TOKEN.set("")  # filled below only for a client that propagates it
         chosen_token = None
         tag = "conn=- trusted=False"
         sap = "-"  # who reached SAP: "person" (their own sign-in, where it reaches) or "technical"
@@ -284,7 +285,9 @@ class AuditAndRateLimitMiddleware(Middleware):
                                   structured_content=exc.answer)
             if chosen is not None:
                 tenant = chosen.name
-                sap = "person" if chosen.signin and connector.on() else "technical"
+                sap = "person" if chosen.per_person and connector.on() else "technical"
+                if chosen.user_destination and email:
+                    tenants.PERSON_TOKEN.set(await anyio.to_thread.run_sync(tenants.caller_token, ctx))
             chosen_token = tenants.CURRENT.set(chosen)
             conn, trusted = rate_limit_key(ctx)
             if trusted:
@@ -295,7 +298,8 @@ class AuditAndRateLimitMiddleware(Middleware):
             if not allowed:
                 outcome = "rate_limited"
                 raise S4HCError("Rate limit exceeded for this connection; retry in a minute", "SAP_RATE_LIMITED")
-            if sap == "person" and await anyio.to_thread.run_sync(person_signin.token_for, email, chosen) is None:
+            if chosen is not None and chosen.signin and sap == "person" \
+                    and await anyio.to_thread.run_sync(person_signin.token_for, email, chosen) is None:
                 # Not signed in to this client's S/4HANA yet: answered with their own link, nothing reaches SAP.
                 answer = person_signin.needed(email, chosen)
                 outcome = "sign_in_needed"
@@ -323,6 +327,7 @@ class AuditAndRateLimitMiddleware(Middleware):
             if chosen_token is not None:
                 tenants.CURRENT.reset(chosen_token)
             tenants.PERSON.reset(person)
+            tenants.PERSON_TOKEN.reset(person_token)
 
 
 class CallRefused(ToolError, S4HCError):

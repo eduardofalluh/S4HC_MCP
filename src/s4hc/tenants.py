@@ -19,6 +19,18 @@ system is configured on the server only, from environment variables, never in co
                                       _SIGNIN_TOKEN_URL (default: from its API host). USER / PASSWORD still
                                       read the services a person's sign-in can't reach.
 
+A private cloud (RISE) or on-premise client is reached through a BTP destination instead, usually OnPremise
+through the client's Cloud Connector, and then has no BASE_URL / USER / PASSWORD here (the destination holds
+the host and any credential):
+
+    S4HC_TENANT_<NAME>_DESTINATION       one SAP user for everyone on its list (BasicAuthentication,
+                                      OAuth2ClientCredentials, ...)
+    S4HC_TENANT_<NAME>_USER_DESTINATION  each person as themselves: a destination that propagates the person's
+                                      connector sign-in (PrincipalPropagation for OnPremise,
+                                      OAuth2SAMLBearerAssertion / OAuth2UserTokenExchange / OAuth2JWTBearer).
+                                      Never falls back to a shared SAP user.
+    Set exactly one of BASE_URL, DESTINATION or USER_DESTINATION.
+
 <NAME> is the client's short name, as in CALM_MCP (S4HC_TENANT_BAUER_AFS_* is "bauer_afs").
 A field is never filled from another client or from the server's own S4HC_* settings.
 
@@ -49,7 +61,22 @@ from .errors import S4HCError
 
 log = logging.getLogger("s4hc-mcp.tenants")
 
-_URL_VAR = re.compile(r"^S4HC_TENANT_([A-Z0-9_]+)_BASE_URL$")
+# A client is named by any of the variables that say where its SAP is. USER_DESTINATION is tried before
+# DESTINATION, so S4HC_TENANT_ACME_USER_DESTINATION is client "acme", not a client "acme_user".
+_WHERE = ("USER_DESTINATION", "DESTINATION", "BASE_URL")
+_DEST_NAME = re.compile(r"^[A-Za-z0-9_-]{1,200}$")
+
+
+def _client_of(var: str) -> str | None:
+    """The <NAME> part of a S4HC_TENANT_<NAME>_BASE_URL / _DESTINATION / _USER_DESTINATION variable."""
+    if not var.startswith("S4HC_TENANT_"):
+        return None
+    rest = var[len("S4HC_TENANT_"):]
+    for suffix in _WHERE:
+        if rest.endswith("_" + suffix):
+            name = rest[:-len(suffix) - 1]
+            return name if re.fullmatch(r"[A-Z0-9_]+", name or "") else None
+    return None
 
 TENANT_HELP = (
     "Which client's SAP S/4HANA Cloud to read when this connection serves several, e.g. \"lutron\": take it "
@@ -62,6 +89,8 @@ TenantArg = Annotated[str | None, Field(description=TENANT_HELP)]
 # audit middleware in governance.py, read by dependencies.resolve_connection and the data scope).
 CURRENT: contextvars.ContextVar[Tenant | None] = contextvars.ContextVar("s4hc_tenant", default=None)
 PERSON: contextvars.ContextVar[str] = contextvars.ContextVar("s4hc_person", default="")
+# That person's verified connector token, for a destination that propagates it (USER_DESTINATION). Never logged.
+PERSON_TOKEN: contextvars.ContextVar[str] = contextvars.ContextVar("s4hc_person_token", default="")
 
 
 @dataclass(frozen=True)
@@ -84,10 +113,17 @@ class Tenant:
     signin_authorize_url: str = ""
     signin_token_url: str = ""
     person_services: frozenset[str] = frozenset()  # services read with the person's sign-in, by name
+    destination: str = ""  # a BTP destination with one SAP user for everyone (private cloud / on-premise)
+    user_destination: str = ""  # a BTP destination that propagates each person's sign-in
 
     @property
     def signin(self) -> bool:
         return bool(self.signin_client_id)
+
+    @property
+    def per_person(self) -> bool:
+        """SAP sees each person, not one shared user (for the services the person's identity reaches)."""
+        return self.signin or bool(self.user_destination)
 
 
 class TenantChoiceNeeded(S4HCError):
@@ -154,40 +190,52 @@ def _split(value: str) -> tuple[str, ...]:
 def configured() -> dict[str, Tenant]:
     """Every client set on the server, by name."""
     out: dict[str, Tenant] = {}
-    for var, raw_url in sorted(os.environ.items()):
-        m = _URL_VAR.match(var)
-        if not m or not raw_url.strip():
-            continue
-        prefix = f"S4HC_TENANT_{m.group(1)}_"
+    names = sorted({n for var, value in os.environ.items() if value.strip() and (n := _client_of(var))})
+    for raw_name in names:
+        prefix = f"S4HC_TENANT_{raw_name}_"
 
         def get(key: str, prefix: str = prefix) -> str:
             return os.getenv(prefix + key, "").strip()
 
-        missing = []
-        try:
-            base = config.get_base_url(raw_url)
-        except S4HCError:
-            base = ""
-            missing.append(f"{prefix}BASE_URL (a plain https://<tenant>-api.s4hana.cloud.sap address)")
-        name = norm(m.group(1))
+        name = norm(raw_name)
         if not name:
             continue
-        if name != m.group(1).lower():  # S4HC_TENANT_BAUER__AFS_*: callers say "bauer_afs" and never reach it
+        missing = []
+        if name != raw_name.lower():  # S4HC_TENANT_BAUER__AFS_*: callers say "bauer_afs" and never reach it
             missing.append(f"{prefix}* (rename to S4HC_TENANT_{name.upper()}_*: single underscores only)")
+        raw_url, dest, user_dest = get("BASE_URL"), get("DESTINATION"), get("USER_DESTINATION")
+        if sum(map(bool, (raw_url, dest, user_dest))) > 1:
+            missing.append(f"{prefix}BASE_URL / DESTINATION / USER_DESTINATION (set exactly one of them)")
+        for var, value in (("DESTINATION", dest), ("USER_DESTINATION", user_dest)):
+            if value and not _DEST_NAME.match(value):
+                missing.append(f"{prefix}{var} (a BTP destination's name: letters, digits, _ and - only)")
         own_file = access_files.parse_path(get("ACCESS_FILE"))
-        user = get("USER")
-        missing += [prefix + k for k in ("USER", "PASSWORD") if not os.getenv(prefix + k, "").strip()]
-        signin, signin_missing = _signin_fields(prefix, base, get)
-        missing += signin_missing
+        signin: dict = {}
+        base = ""
+        if dest or user_dest:
+            # The destination holds the host and any credential: a password here would never be used.
+            missing += [f"{prefix}{k} (remove it: the BTP destination holds the credential)"
+                        for k in ("USER", "PASSWORD", "SIGNIN_CLIENT_ID") if os.getenv(prefix + k, "").strip()]
+            user = ""
+        else:
+            try:
+                base = config.get_base_url(raw_url)
+            except S4HCError:
+                missing.append(f"{prefix}BASE_URL (a plain https://<tenant>-api.s4hana.cloud.sap address)")
+            user = get("USER")
+            missing += [prefix + k for k in ("USER", "PASSWORD") if not os.getenv(prefix + k, "").strip()]
+            signin, signin_missing = _signin_fields(prefix, base, get)
+            missing += signin_missing
         # Read straight from the environment: a secret scanner reads `password=<name>` as a literal password.
         out[name] = Tenant(
-            name=name, base_url=base, user=user, password=os.getenv(prefix + "PASSWORD", ""),
+            name=name, base_url=base, user=user,
+            password="" if (dest or user_dest) else os.getenv(prefix + "PASSWORD", ""),
             allowed=_split(get("ALLOWED_USERS")),
             access_file=own_file or access_files.parse_path(os.getenv("S4HC_ACCESS_FILE", "")),
             own_access_file=bool(own_file),
             ledger=get("LEDGER"), language=get("LANGUAGE"), controlling_area=get("CONTROLLING_AREA"),
             company_codes=get("ALLOWED_COMPANY_CODES"), cost_centers=get("ALLOWED_COST_CENTERS"),
-            missing=tuple(missing), **signin)
+            missing=tuple(missing), destination=dest, user_destination=user_dest, **signin)
     return out
 
 
@@ -226,6 +274,15 @@ def caller_email(ctx) -> str:
         return ""
     person = connector.verified_person(connector.bearer(request.headers))
     return connector.person_email(person) if person else ""
+
+
+def caller_token(ctx) -> str:
+    """The connector token of the call's person, once verified (for USER_DESTINATION clients), else ""."""
+    request = _request(ctx)
+    if request is None or not connector.on():
+        return ""
+    token = connector.bearer(request.headers)
+    return token if token and connector.verified_person(token) else ""
 
 
 def names_for(ctx) -> list[str]:
