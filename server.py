@@ -44,6 +44,10 @@ from dotenv import load_dotenv
 
 # Before any src.s4hc import: config reads service paths and cache sizes at import time.
 load_dotenv()
+# FastMCP asks PyPI for a newer version of itself when the server starts, before it serves: a call to the
+# internet this server has no reason to make (BTP, CI runners), which delays the start where the internet is
+# slow or closed. Off unless the operator sets FASTMCP_CHECK_FOR_UPDATES.
+os.environ.setdefault("FASTMCP_CHECK_FOR_UPDATES", "off")
 
 from fastmcp import FastMCP  # noqa: E402
 from starlette.middleware import Middleware  # noqa: E402

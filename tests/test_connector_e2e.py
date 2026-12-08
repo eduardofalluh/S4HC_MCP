@@ -5,7 +5,6 @@ S/4HANA side is the fake backend. All of it is injected into the server process 
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import secrets
@@ -22,6 +21,7 @@ from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 
 import connector_kit as kit
+import e2e_limits
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = os.path.dirname(os.path.abspath(__file__))
@@ -159,7 +159,7 @@ def mcp(server, email, name=None, **args):
             if res.structured_content is not None:
                 return res.structured_content.get("result", res.structured_content)
             return json.loads(res.content[0].text)
-    return asyncio.run(run())
+    return e2e_limits.run(run(), server["log"])
 
 
 def sap_calls(server) -> list[dict]:

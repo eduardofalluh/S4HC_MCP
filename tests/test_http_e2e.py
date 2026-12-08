@@ -5,7 +5,6 @@ side is the fake backend, injected into the server process via sitecustomize.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import socket
@@ -19,6 +18,8 @@ import secrets
 import pytest
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
+
+import e2e_limits
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = os.path.dirname(os.path.abspath(__file__))
@@ -72,7 +73,7 @@ def call(url, name, headers=None, **args):
             if res.structured_content is not None:
                 return res.structured_content.get("result", res.structured_content)
             return json.loads(res.content[0].text)
-    return asyncio.run(run())
+    return e2e_limits.run(run())
 
 
 # Generated per run — never a committed literal.
@@ -85,7 +86,7 @@ def test_lists_all_tools(server_url):
     async def run():
         async with Client(StreamableHttpTransport(server_url)) as c:
             return {t.name for t in await c.list_tools()}
-    names = asyncio.run(run())
+    names = e2e_limits.run(run())
     assert names == {
         "s4hc_health", "list_company_codes", "list_profit_centers", "list_gl_accounts", "list_cost_centers",
         "get_cost_center_actuals", "cost_center_summary", "fiscal_context", "actuals_breakdown",
