@@ -37,6 +37,8 @@ SCOPE_ARG_KEYS = (
     "company_code", "controlling_area", "cost_centers", "cost_center", "profit_centers", "gl_accounts",
     "fiscal_year", "compare_fiscal_year", "period_from", "period_to", "fiscal_year_from", "fiscal_year_to",
     "dimension", "service", "entity_set",
+    # ABAP tools: which object a developer searched for or read (repository names, never source)
+    "query", "object_type", "name", "function_group", "include", "package",
 )
 
 

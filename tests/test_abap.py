@@ -206,3 +206,16 @@ def test_registered_read_only():
     assert set(tools) == {"abap_search_objects", "abap_get_source", "abap_get_package"}
     assert all(t.annotations.read_only_hint for t in tools.values())
     assert all("tenant" in t.parameters["properties"] for t in tools.values())
+
+
+def test_the_audit_line_names_the_object_read(caplog):
+    import logging
+
+    from test_tenants import run_middleware
+
+    ctx = kit.signed_in("pat@example.com")
+    with caplog.at_level(logging.INFO, logger="s4hc-mcp.audit"):
+        run_middleware(ctx, "abap_get_source", {"tenant": "rise", "object_type": "CLAS", "name": "ZCL_SALES"},
+                       lambda c: "ok")
+    line = next(r.getMessage() for r in caplog.records if "AUDIT" in r.getMessage())
+    assert "tool=abap_get_source" in line and "ZCL_SALES" in line and "CLAS" in line
