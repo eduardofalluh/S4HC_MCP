@@ -54,7 +54,7 @@ from starlette.middleware import Middleware  # noqa: E402
 from starlette.types import ASGIApp, Receive, Scope, Send  # noqa: E402
 
 from src.s4hc.governance import AuditAndRateLimitMiddleware  # noqa: E402
-from src.s4hc.tools import actuals, analysis, cost_centers, health, master_data, odata_read, plan, postings  # noqa: E402
+from src.s4hc.tools import abap, actuals, analysis, cost_centers, health, master_data, odata_read, plan, postings  # noqa: E402
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
@@ -146,14 +146,24 @@ mcp = FastMCP("sap-s4hana-cloud", auth=AUTH_PROVIDER)
 # Audit log of every tool call + MCP-level rate limit (SAP ref-arch 137800 / API Policy §2.1)
 mcp.add_middleware(AuditAndRateLimitMiddleware())
 
-health.register(mcp)         # s4hc_health, fiscal context lives in analysis
-master_data.register(mcp)    # list_company_codes, list_profit_centers, list_gl_accounts
-cost_centers.register(mcp)   # list_cost_centers (with fallback)
-actuals.register(mcp)        # get_cost_center_actuals, cost_center_summary
-analysis.register(mcp)       # fiscal_context, actuals_breakdown, compare_cost_center_periods, cost_center_trend, export_actuals_csv
-postings.register(mcp)       # get_cost_center_postings (API_GLACCOUNTLINEITEM, optional)
-plan.register(mcp)           # get_actual_vs_plan (API_FINPLANNINGENTRYITEM_SRV, optional)
-odata_read.register(mcp)     # describe_service, s4hc_odata_read
+# S4HC_TOOLSETS picks the tool groups: "finance" (default), "abap" (ADT developer tools), or both, so one
+# codebase can run as the finance connector and as a separate ABAP connector.
+TOOLSETS = {t.strip().lower() for t in os.getenv("S4HC_TOOLSETS", "finance").split(",") if t.strip()}
+_unknown = TOOLSETS - {"finance", "abap"}
+if _unknown or not TOOLSETS:
+    raise SystemExit(f"Not starting: S4HC_TOOLSETS={os.getenv('S4HC_TOOLSETS')!r}; use finance, abap or finance,abap")
+
+health.register(mcp)             # s4hc_health (connection check, both toolsets)
+if "finance" in TOOLSETS:
+    master_data.register(mcp)    # list_company_codes, list_profit_centers, list_gl_accounts
+    cost_centers.register(mcp)   # list_cost_centers (with fallback)
+    actuals.register(mcp)        # get_cost_center_actuals, cost_center_summary
+    analysis.register(mcp)       # fiscal_context, actuals_breakdown, compare_cost_center_periods, cost_center_trend, export_actuals_csv
+    postings.register(mcp)       # get_cost_center_postings (API_GLACCOUNTLINEITEM, optional)
+    plan.register(mcp)           # get_actual_vs_plan (API_FINPLANNINGENTRYITEM_SRV, optional)
+    odata_read.register(mcp)     # describe_service, s4hc_odata_read
+if "abap" in TOOLSETS:
+    abap.register(mcp)           # abap_search_objects, abap_get_source, abap_get_package (ADT, read-only)
 
 
 def connection_info_mode() -> str:

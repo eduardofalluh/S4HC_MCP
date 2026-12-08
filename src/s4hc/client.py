@@ -324,6 +324,13 @@ class S4HCClient:
         self._raise_for_status(r, url)
         return r.text
 
+    def get_text(self, path: str, params: dict[str, Any] | None = None, accept: str = "text/plain") -> str:
+        """A plain GET of a non-OData resource on the same host (ABAP Development Tools), as text."""
+        url = f"{self.base_url}{path}"
+        r = self._request(url, params=params, accept=accept)
+        self._raise_for_status(r, url)
+        return r.text
+
     def probe(self, service_path: str, entity_set: str) -> None:
         """Read one row (or none) to prove the user may *start* the service:
         $metadata can be readable while data access is still forbidden."""
