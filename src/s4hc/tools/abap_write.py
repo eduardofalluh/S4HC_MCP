@@ -7,7 +7,10 @@ read tools included, is GET only. Three gates, all off by default, and all must 
 2. The client: S4HC_TENANT_<NAME>_ABAP_WRITES=true. Set it on DEV systems only.
 3. The person: on the Claude connector, the developer's own SAP user (USER_DESTINATION, principal propagation),
    so SAP's own authorizations (S_DEVELOP, S_TRANSPRT, the package) decide, and SAP records who changed what.
-   A local (stdio) MCP uses its owner's own configuration.
+
+Gates 2 and 3 hold in every deployment shape, not only on the connector: without a chosen client that has
+ABAP_WRITES and a propagated developer token, nothing writes (a communication user, a shared destination or
+x-s4hc-* header credentials never do). Local changes are DevGenie's job.
 
 One write is one tool call in one stateful ADT session, as DevGenie does it: fetch a CSRF token, lock the
 object's source, PUT the new source (with the transport, if any), always unlock, then activate if asked. A lock
@@ -24,7 +27,7 @@ from typing import Annotated, Any
 from fastmcp import Context, FastMCP
 from pydantic import Field
 
-from .. import connector, tenants
+from .. import tenants
 from ..client import S4HCError
 from ..tenants import TenantArg
 from . import abap
@@ -42,7 +45,7 @@ def _check_writes_allowed() -> None:
     if not writes_enabled():
         raise S4HCError("ABAP changes are switched off on this server (S4HC_ABAP_WRITES).", "DISABLED")
     chosen = tenants.current()
-    if connector.on() and (chosen is None or not chosen.abap_writes):
+    if chosen is None or not chosen.abap_writes:
         name = chosen.name if chosen else "this client"
         raise S4HCError(f'ABAP changes are not allowed on "{name}": only DEV clients the connector\'s admins have '
                         f"opened for them (S4HC_TENANT_{name.upper()}_ABAP_WRITES).", "UNAUTHORIZED_SCOPE")
@@ -144,6 +147,17 @@ class _AdtSession:
         return _activation_messages(r.text or "")
 
 
+def _writer_client(ctx: Context | None):
+    """The developer's own propagated client, in every deployment shape (module docstring, gate 3)."""
+    if abap.resolve_connection(ctx).source != "tenant_propagated":
+        chosen = tenants.current()
+        name = chosen.name if chosen else "this client"
+        raise S4HCError(f'ABAP changes on "{name}" need your own SAP user: the client must be set up with '
+                        "S4HC_TENANT_<NAME>_USER_DESTINATION, and the call must come through the connector.",
+                        "UNAUTHORIZED_SCOPE")
+    return abap.get_client(ctx)
+
+
 def _tag(xml: str, tag: str) -> str:
     m = re.search(rf"<{tag}>([^<]*)</{tag}>", xml, re.IGNORECASE)
     return html.unescape(m.group(1).strip()) if m else ""
@@ -176,7 +190,7 @@ def update_source(ctx: Context | None, object_type: str, name: str, source: str,
     tr = str(transport or "").strip().upper()
     if tr and not _TRANSPORT.match(tr):
         raise S4HCError(f"transport {transport!r} is not a transport request number (e.g. S4HK900123)", "INVALID_SCOPE")
-    session = _AdtSession(abap._developer_client(ctx))
+    session = _AdtSession(_writer_client(ctx))
     session.open()
     handle, lock_transport = session.lock(src)
     if tr and lock_transport and tr != lock_transport:
@@ -186,8 +200,12 @@ def update_source(ctx: Context | None, object_type: str, name: str, source: str,
     effective = tr or lock_transport
     try:
         session.put_source(src, source, handle, effective)
-    finally:
-        unlocked = session.unlock(src, handle)
+    except S4HCError as exc:
+        if not session.unlock(src, handle):
+            raise S4HCError(f"{str(exc).split('] ', 1)[-1]} SAP also didn't confirm the unlock of {n}: it frees itself when the session "
+                            "ends; check SM12 if it stays locked.", exc.code) from exc
+        raise
+    unlocked = session.unlock(src, handle)
     out: dict[str, Any] = {"object_type": str(object_type).upper(), "name": n, "saved": True,
                            "transport": effective or None, "unlocked": unlocked}
     if not unlocked:
@@ -203,7 +221,7 @@ def activate_objects(ctx: Context | None, object_type: str, name: str,
                      function_group: str | None = None) -> dict[str, Any]:
     _check_writes_allowed()
     obj, _, n = _object(object_type, name, function_group, None)
-    session = _AdtSession(abap._developer_client(ctx))
+    session = _AdtSession(_writer_client(ctx))
     session.open()
     return {"object_type": str(object_type).upper(), "name": n, **session.activate([(obj, n)])}
 

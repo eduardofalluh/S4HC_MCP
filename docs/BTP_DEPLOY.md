@@ -202,7 +202,8 @@ views, behavior and service definitions, metadata extensions, access controls, t
 - **Changing code (phase 2), off by default.** Two tools change a client's system: `abap_update_source` (lock,
   save the source, unlock, then activate) and `abap_activate`. They exist only when the app sets
   `S4HC_ABAP_WRITES=true`, and they open only a client that has both `USER_DESTINATION` and
-  `S4HC_TENANT_<NAME>_ABAP_WRITES=true`. Set that on development systems only, never on QAS or production. SAP
+  `S4HC_TENANT_<NAME>_ABAP_WRITES=true`, on any deployment, not only the connector (a communication user, a shared
+  destination or header credentials never write). Set it on development systems only, never on QAS or production. SAP
   still decides: the developer needs `S_DEVELOP` change authorization, and a transportable object goes on the
   transport its lock names (a different `transport` argument is refused, nothing saved). Creating objects and
   transports is not there yet. The audit line names the object and transport, never the source.

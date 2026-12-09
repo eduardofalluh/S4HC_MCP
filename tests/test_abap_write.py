@@ -203,3 +203,36 @@ def test_source_is_never_in_the_audit_line(caplog):
                         "transport": "S4HK900001"}, lambda c: "ok")
     line = next(r.getMessage() for r in caplog.records if "AUDIT" in r.getMessage())
     assert "ZPROG" in line and "S4HK900001" in line and secret_source not in line
+
+
+def test_a_failed_save_and_unlock_says_so(adt, monkeypatch):
+    adt.put_status = 400
+    real = adt.request
+
+    def no_unlock(session, method, url, params=None, **kw):
+        if (params or {}).get("_action") == "UNLOCK":
+            return FakeResp(500, text="")
+        return real(session, method, url, params=params, **kw)
+    monkeypatch.setattr(requests.Session, "request", lambda self, method, url, **kw: no_unlock(self, method, url, **kw))
+    with as_person("dev"), pytest.raises(S4HCError, match="SAP_REFUSED") as exc:
+        abap_write.update_source(kit.signed_in(), "PROG", "ZPROG", "REPORT zprog.")
+    assert "SM12" in str(exc.value) and str(exc.value).count("[SAP_REFUSED]") == 1
+
+
+def test_off_the_connector_no_shared_user_ever_writes(adt, monkeypatch):
+    """A plain HTTP or stdio server with a communication user, with or without a chosen client."""
+    monkeypatch.delenv("S4HC_SIGNIN_INSTANCE", raising=False)
+    monkeypatch.setenv("S4HC_BASE_URL", "https://my300001-api.s4hana.cloud.sap")
+    monkeypatch.setenv("S4HC_USER", "COMM_USER")
+    monkeypatch.setenv("S4HC_PASSWORD", secrets.token_hex(8))
+    dependencies._cached.clear()
+    with pytest.raises(S4HCError, match="UNAUTHORIZED_SCOPE"):  # no client chosen
+        abap_write.update_source(None, "PROG", "ZPROG", "REPORT zprog.")
+    t = tenants.configured()["shared"]
+    tok = tenants.CURRENT.set(t)
+    try:
+        with pytest.raises(S4HCError, match="UNAUTHORIZED_SCOPE"):  # writes on, but a shared destination
+            abap_write.activate_objects(None, "PROG", "ZPROG")
+    finally:
+        tenants.CURRENT.reset(tok)
+    assert adt.calls == []
