@@ -221,8 +221,12 @@ implementations), `abap_list_transports` and `abap_get_transport`.
   `S4HC_TENANT_<NAME>_ABAP_WRITES=true`, on any deployment, not only the connector (a communication user, a shared
   destination or header credentials never write). Set it on development systems only, never on QAS or production. SAP
   still decides: the developer needs `S_DEVELOP` change authorization, and a transportable object goes on the
-  transport its lock names (a different `transport` argument is refused, nothing saved). Creating objects and
-  transports is not there yet. The audit line names the object and transport, never the source.
+  transport its lock names (a different `transport` argument is refused, nothing saved).
+  The audit line names the object and transport, never the source. With the same gates: `abap_create_object`
+  (programs, includes, classes, interfaces, function groups and modules, CDS views, access controls, metadata
+  extensions, behavior and service definitions, tables, structures, message classes, packages; optional first
+  source), `abap_edit_source` (replace exact text), `abap_create_transport` and `abap_release_transport` (marked
+  destructive: Claude asks first). Nothing is ever deleted.
 - Not verified live yet.
 
 ## Day to day
