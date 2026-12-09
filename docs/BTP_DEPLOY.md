@@ -227,6 +227,10 @@ implementations), `abap_list_transports` and `abap_get_transport`.
   extensions, behavior and service definitions, tables, structures, message classes, packages; optional first
   source), `abap_edit_source` (replace exact text), `abap_create_transport` and `abap_release_transport` (marked
   destructive: Claude asks first). Nothing is ever deleted.
+- **Business data (SQL and table preview), off by default.** `abap_execute_sql` (one ABAP SQL SELECT, up to 5000
+  rows) and `abap_table_contents` answer only for a client with `S4HC_TENANT_<NAME>_ABAP_DATA_PREVIEW=true`, as the
+  person (SAP's table authorizations apply). Neither SQL nor rows are logged; the audit line names the table.
+- **ABAP Unit** runs the tests' code, so `abap_run_unit_tests` needs the same switches as changes.
 - Not verified live yet.
 
 ## Day to day

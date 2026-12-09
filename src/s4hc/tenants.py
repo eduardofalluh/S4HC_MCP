@@ -35,6 +35,8 @@ the host and any credential):
     S4HC_TENANT_<NAME>_ABAP_SHARED_READS=true  the ABAP read tools may use this client's DESTINATION (one shared
                                       SAP user, as CodeGenie's SAP_BACKEND). Reads only: changes still need
                                       USER_DESTINATION. SAP then sees the shared user; the audit line names the person.
+    S4HC_TENANT_<NAME>_ABAP_DATA_PREVIEW=true  the ABAP data tools (SQL and table preview, tools/abap_data.py) may
+                                      read this client's business data, as the person (SAP's table authorizations).
     S4HC_TENANT_<NAME>_PERSONAL_LOGIN=true  with DESTINATION: every call runs as each person's own SAP user, which
                                       they type once on a one-time page (personal_login.py); the destination is
                                       only the route (host, Cloud Connector, sap-client), its own user is never sent.
@@ -125,6 +127,7 @@ class Tenant:
     user_destination: str = ""  # a BTP destination that propagates each person's sign-in
     abap_writes: bool = False  # the ABAP tools may change objects here (a DEV system)
     abap_shared_reads: bool = False  # the ABAP read tools may use the shared DESTINATION user
+    abap_data_preview: bool = False  # SQL and table preview of business data (tools/abap_data.py)
     personal_login: bool = False  # each person's own SAP user and password over the DESTINATION's route
 
     @property
@@ -251,7 +254,8 @@ def configured() -> dict[str, Tenant]:
             company_codes=get("ALLOWED_COMPANY_CODES"), cost_centers=get("ALLOWED_COST_CENTERS"),
             missing=tuple(missing), destination=dest, user_destination=user_dest,
             abap_writes=get("ABAP_WRITES").lower() == "true",
-            abap_shared_reads=get("ABAP_SHARED_READS").lower() == "true", personal_login=personal, **signin)
+            abap_shared_reads=get("ABAP_SHARED_READS").lower() == "true", personal_login=personal,
+            abap_data_preview=get("ABAP_DATA_PREVIEW").lower() == "true", **signin)
     return out
 
 
