@@ -7,6 +7,10 @@ Who reaches SAP: ABAP source is read as the developer's own SAP user. On the Cla
 client set up with S4HC_TENANT_<NAME>_USER_DESTINATION (principal propagation); a communication user, a shared
 destination or the public cloud finance sign-in is refused (it isn't a developer's identity, and public cloud
 ADT refuses communication users anyway). A local (stdio) MCP uses the connection its owner configured.
+
+One exception, for reads only: a client with S4HC_TENANT_<NAME>_ABAP_SHARED_READS=true may be read through its
+shared DESTINATION (CodeGenie's SAP_BACKEND pattern, one technical SAP user). SAP then can't tell developers
+apart; the audit line still names the verified person. tools/abap_write.py never accepts it.
 """
 
 from __future__ import annotations
@@ -76,8 +80,9 @@ def _seg(name: str) -> str:
 def _developer_client(ctx: Context | None):
     """The client for an ADT call, only when SAP will see the developer themselves (module docstring)."""
     conn = resolve_connection(ctx)
-    if connector.on() and conn.source != "tenant_propagated":
-        chosen = tenants.current()
+    chosen = tenants.current()
+    shared_ok = conn.source == "tenant_destination" and chosen is not None and chosen.abap_shared_reads
+    if connector.on() and conn.source != "tenant_propagated" and not shared_ok:
         name = chosen.name if chosen else "this client"
         raise S4HCError(f'ABAP development tools read "{name}" as your own SAP user, and this client isn\'t set up '
                         "for that: it needs S4HC_TENANT_<NAME>_USER_DESTINATION (principal propagation through its "

@@ -219,3 +219,20 @@ def test_the_audit_line_names_the_object_read(caplog):
                        lambda c: "ok")
     line = next(r.getMessage() for r in caplog.records if "AUDIT" in r.getMessage())
     assert "tool=abap_get_source" in line and "ZCL_SALES" in line and "CLAS" in line
+
+
+def test_a_shared_destination_reads_only_when_the_client_opts_in(env, monkeypatch, caplog):
+    """CodeGenie's SAP_BACKEND pattern: one technical user, reads only, the person still in the audit line."""
+    adt, dests = env
+    monkeypatch.setenv("S4HC_TENANT_TDD_DESTINATION", "SAP_BACKEND")
+    monkeypatch.setenv("S4HC_TENANT_TDD_ALLOWED_USERS", "@example.com")
+    monkeypatch.setenv("S4HC_TENANT_TDD_ABAP_SHARED_READS", "true")
+    monkeypatch.setenv("S4HC_TENANT_TDD_ABAP_WRITES", "true")
+    monkeypatch.setenv("S4HC_ABAP_WRITES", "true")
+    with as_person("tdd"):
+        abap.get_source(kit.signed_in(), "CLAS", "ZCL_X")
+        assert dests.calls[-1] == ("SAP_BACKEND", None)  # the shared user, no person token sent
+        from src.s4hc.tools import abap_write
+        with pytest.raises(S4HCError, match="UNAUTHORIZED_SCOPE"):  # never a change as the shared user
+            abap_write.update_source(kit.signed_in(), "PROG", "ZPROG", "REPORT zprog.")
+    assert all(c["path"] != "/sap/bc/adt/discovery" for c in adt.calls)
