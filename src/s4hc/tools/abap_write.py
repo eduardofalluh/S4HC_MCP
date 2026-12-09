@@ -29,7 +29,7 @@ from fastmcp import Context, FastMCP
 from pydantic import Field
 
 from .. import tenants
-from ..client import S4HCError
+from ..client import S4HCError, _read_capped
 from ..tenants import TenantArg
 from . import abap
 
@@ -89,8 +89,10 @@ class _AdtSession:
         if method != "GET":
             h["x-csrf-token"] = self.token
         try:
-            r = self.session.request(method, url, params=params, data=data, headers=h, timeout=self.client.timeout,
-                                     allow_redirects=False)
+            r = _read_capped(self.session.request(method, url, params=params, data=data, headers=h,
+                                                  timeout=self.client.timeout, allow_redirects=False, stream=True))
+        except S4HCError:  # the answer was too large (_read_capped)
+            raise
         except Exception as exc:  # noqa: BLE001 — never retried: a change may or may not have been made
             raise S4HCError(f"Connection error to SAP during {method}: {exc.__class__.__name__}",
                             "SAP_UNAVAILABLE") from exc
@@ -98,8 +100,9 @@ class _AdtSession:
             raise S4HCError("SAP refused the session's CSRF token; nothing was changed. Try again.", "SAP_UNAVAILABLE")
         if method != "GET" and r.status_code >= 400 and r.status_code != 401:
             # SAP's own words: a lock held by someone else, a missing authorization, a wrong transport, ...
-            hint = (" Your SAP user may lack the authorization (S_DEVELOP, S_TRANSPRT, the package), or someone "
-                    "else holds the lock.") if r.status_code == 403 else ""
+            hint = ((" Your SAP user may lack the authorization (S_DEVELOP, S_TRANSPRT, the package), or someone "
+                     "else holds the lock.") if self.action == "change" else
+                    " Your SAP user may lack the authorization for this check.") if r.status_code == 403 else ""
             raise S4HCError(f"SAP refused the {self.action} ({r.status_code}): {_message(r.text)}.{hint}",
                             "SAP_REFUSED")
         try:

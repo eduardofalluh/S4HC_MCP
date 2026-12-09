@@ -98,7 +98,7 @@ class FakeDestinations:
 
 @pytest.fixture(autouse=True)
 def adt(monkeypatch):
-    kit.connector_env(monkeypatch)
+    kit.connector_env(monkeypatch, S4HC_ABAP_WRITES="true")
     monkeypatch.setattr(connector, "_fetch_jwks", lambda base: kit.jwks())
     connector._KEYS.clear()
     connector._signin.cache_clear()
@@ -106,6 +106,7 @@ def adt(monkeypatch):
     graph.reset()
     monkeypatch.setenv("S4HC_TENANT_DEV_USER_DESTINATION", "DEV_PP")
     monkeypatch.setenv("S4HC_TENANT_DEV_ALLOWED_USERS", "@example.com")
+    monkeypatch.setenv("S4HC_TENANT_DEV_ABAP_WRITES", "true")
     monkeypatch.setenv("S4HC_TENANT_SHARED_DESTINATION", "SHARED_DEV")
     monkeypatch.setenv("S4HC_TENANT_SHARED_ALLOWED_USERS", "@example.com")
     fake = FakeADT()
@@ -217,4 +218,20 @@ def test_registered_read_only():
     assert {t.name for t in tools} == {"abap_where_used", "abap_syntax_check", "abap_run_atc", "abap_run_unit_tests",
                                        "abap_inactive_objects", "abap_system_info", "abap_get_metadata",
                                        "abap_list_transports", "abap_get_transport"}
-    assert all(t.annotations.read_only_hint for t in tools)
+    assert all(t.annotations.read_only_hint for t in tools if t.name != "abap_run_unit_tests")
+    assert not next(t for t in tools if t.name == "abap_run_unit_tests").annotations.read_only_hint
+
+
+def test_unit_tests_run_only_where_changes_are_on(adt, monkeypatch):
+    monkeypatch.delenv("S4HC_TENANT_DEV_ABAP_WRITES")
+    with as_person(), pytest.raises(S4HCError, match="UNAUTHORIZED_SCOPE"):
+        aa.run_unit_tests(kit.signed_in(), "CLAS", "ZCL_SALES")
+    assert adt.calls == []
+
+
+def test_a_huge_answer_is_refused(adt, monkeypatch):
+    big = FakeResp(200, text="x", headers={"Content-Length": str(10 ** 9)})
+    monkeypatch.setattr(requests.Session, "request", lambda self, method, url, **kw: (
+        adt.request(method, url, **kw) if url.endswith("/discovery") else big))
+    with as_person(), pytest.raises(S4HCError, match="QUERY_TOO_LARGE"):
+        aa.where_used(kit.signed_in(), "PROG", "ZPROG")

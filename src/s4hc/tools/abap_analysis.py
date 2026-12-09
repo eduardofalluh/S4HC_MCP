@@ -2,10 +2,11 @@
 objects, system components, DDIC metadata (domains, data elements, message classes, text elements, service
 bindings, enhancement implementations) and transport requests.
 
-They change nothing in SAP, so they need only the read gate of tools/abap.py (the developer's own SAP user, or a
+Apart from ABAP Unit they change nothing in SAP, so they need only the read gate of tools/abap.py (the developer's own SAP user, or a
 client's opted-in shared reads). Some are POSTs (syntax check, ATC and unit test runs, where-used): those go
 through one stateful ADT session with a CSRF token, like the write tools, but nothing is locked or saved. A
-syntax check of new source sends it for checking only.
+syntax check of new source sends it for checking only. ABAP Unit runs the tests' code, which may have side
+effects, so it takes the write tools' gates (S4HC_ABAP_WRITES, the client's ABAP_WRITES, the person's own user).
 
 Request shapes follow SAP's ADT REST API as the open-source abap-adt-api client uses it.
 """
@@ -23,7 +24,7 @@ from pydantic import Field
 from ..client import S4HCError
 from ..tenants import TenantArg
 from . import abap
-from .abap_write import _AdtSession, _object, MAX_SOURCE_BYTES
+from .abap_write import _AdtSession, _check_writes_allowed, _object, _writer_client, MAX_SOURCE_BYTES
 
 MAX_ITEMS = 500
 _ELEMENT = re.compile(r"<([A-Za-z][\w.-]*:)?([A-Za-z][\w.-]*)\b([^<>]*?)(/?)>")
@@ -164,6 +165,11 @@ def run_unit_tests(ctx, object_type: str, name: str) -> dict[str, Any]:
     if kind not in ("CLAS", "PROG", "FUGR", "DEVC"):
         raise S4HCError("ABAP Unit runs for CLAS, PROG, FUGR or DEVC (a whole package)", "INVALID_SCOPE")
     uri, n = _uri(kind, name)
+    # ABAP Unit runs the tests' code (they may commit, call other systems): DEV clients and the person only.
+    _check_writes_allowed()
+    session = _AdtSession(_writer_client(ctx))
+    session.action = "check"
+    session.open()
     body = ('<?xml version="1.0" encoding="UTF-8"?><aunit:runConfiguration xmlns:aunit="http://www.sap.com/adt/aunit">'
             '<external><coverage active="false"/></external><options><uriType value="semantic"/>'
             '<testDeterminationStrategy sameProgram="true" assignedTests="false" appendAssignedTestsPreview="true"/>'
@@ -171,7 +177,7 @@ def run_unit_tests(ctx, object_type: str, name: str) -> dict[str, Any]:
             '<testDurations short="true" medium="true" long="true"/><withNavigationUri enabled="true"/></options>'
             '<adtcore:objectSets xmlns:adtcore="http://www.sap.com/adt/core"><objectSet kind="inclusive">'
             + _refs_xml([uri]) + '</objectSet></adtcore:objectSets></aunit:runConfiguration>')
-    r = _session(ctx)._send("POST", abap.ADT + "/abapunit/testruns", data=body.encode(),
+    r = session._send("POST", abap.ADT + "/abapunit/testruns", data=body.encode(),
                             headers={"Content-Type": "application/*", "Accept": "application/*"})
     classes, failed = [], 0
     for cblock in re.findall(r"<testClass\b(.*?)</testClass>", r.text or "", re.DOTALL):
@@ -303,13 +309,13 @@ def register(mcp: FastMCP) -> None:
         priority, check, message and line."""
         return run_atc(ctx, object_type, name, function_group, check_variant, max_findings)
 
-    @mcp.tool(annotations=read)
+    @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False})
     def abap_run_unit_tests(
         object_type: Annotated[str, Field(description="CLAS, PROG, FUGR or DEVC (every test in a package)")],
         name: Name, tenant: TenantArg = None, ctx: Context = None,
     ) -> dict[str, Any]:
-        """Run ABAP Unit tests of a class, program, function group or package and return passes and failures
-        with their messages."""
+        """Run ABAP Unit tests of a class, program, function group or package on a DEV system, as your own SAP
+        user, and return passes and failures with their messages. Tests run code: only where ABAP changes are on."""
         return run_unit_tests(ctx, object_type, name)
 
     @mcp.tool(annotations=read)
