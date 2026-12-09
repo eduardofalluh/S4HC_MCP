@@ -197,6 +197,15 @@ views, behavior and service definitions, metadata extensions, access controls, t
   `S4HC_TENANT_<NAME>_USER_DESTINATION` (principal propagation, see "A private cloud (RISE) or on-premise client");
   a communication user or a shared destination is refused. The client's Cloud Connector must also expose
   `/sap/bc/adt`, and each developer needs ADT authorizations (`S_DEVELOP` display, `S_ADT_RES`, `S_RFC` for ADT).
+- **Each person's own SAP user over a shared destination (recommended where there's no principal propagation).**
+  Where the client only has a destination with one technical user (e.g. `SAP_BACKEND` as `ZCODEGENIE`), set
+  `S4HC_TENANT_<NAME>_DESTINATION` to it and `S4HC_TENANT_<NAME>_PERSONAL_LOGIN=true`. The destination is then
+  only the route (host, Cloud Connector, sap-client); its user is never sent. The first call gives each person a
+  link: after the connector checks it's them, they type their own SAP user and password on that page (never in
+  chat). One test logon; 5 tries per 15 minutes, because wrong passwords lock SAP users. Logins are kept
+  encrypted in the app's memory, per person, until 12 hours unused, a 401 from SAP, or a restart. Reads and changes
+  then run as that person (changes still need `S4HC_ABAP_WRITES` and the client's `ABAP_WRITES`), and SAP's own
+  authorizations decide. Works for developers and functional consultants alike.
 - **Reads through a shared destination (CodeGenie's pattern), opt-in.** Where the client only has a destination
   with one technical user (e.g. `SAP_BACKEND` as `ZCODEGENIE`), set `S4HC_TENANT_<NAME>_DESTINATION` to it and
   `S4HC_TENANT_<NAME>_ABAP_SHARED_READS=true`: search, read source and packages then work for everyone allowed on

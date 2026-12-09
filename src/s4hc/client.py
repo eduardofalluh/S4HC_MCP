@@ -209,6 +209,7 @@ class S4HCClient:
         auth_headers: Callable[[], dict[str, str]] | None = None,
         proxy_url: str | None = None,
         person_auth: PersonAuth | None = None,
+        on_unauthorized: Callable[[], None] | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self._on_verified = on_verified
@@ -216,6 +217,7 @@ class S4HCClient:
         self.retries = retries
         self.session = requests.Session()
         self._person = person_auth
+        self._on_unauthorized = on_unauthorized  # a person's own SAP login, forgotten when SAP refuses it
         if person_auth is not None:
             self.session.auth = person_auth
         elif cert:
@@ -287,6 +289,10 @@ class S4HCClient:
         if r.status_code == 403 and person:
             raise S4HCError(f"403 Forbidden on {path} — your own SAP user may not read this service: ask "
                             f"{self._person.tenant}'s SAP administrator for the business role.", "SAP_FORBIDDEN")
+        if r.status_code == 401 and self._on_unauthorized is not None:
+            self._on_unauthorized()  # the next call asks the person for their SAP login again
+            raise S4HCError("401 Unauthorized — SAP refused your SAP user or password (changed, expired or locked): "
+                            "call again to get a new link to enter it.", "SAP_UNAUTHORIZED")
         if r.status_code == 401:
             raise S4HCError("401 Unauthorized — S/4HANA rejected the credential (communication user, certificate, "
                             "or an expired/invalid OAuth token: sign in again)", "SAP_UNAUTHORIZED")
