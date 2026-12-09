@@ -50,7 +50,9 @@ RENEW_EARLY = 60  # renew a token this long before it runs out
 HTTP_TIMEOUT = 30
 MAX_SIGNINS = 4096
 CALLBACK = "/signin/callback"
-PAGE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
+# same-origin, not no-referrer: with no-referrer browsers send "Origin: null" on the login form's POST, which the
+# Origin check refuses; same-origin still sends nothing to another site.
+PAGE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "same-origin", "X-Frame-Options": "DENY",
                 "X-Content-Type-Options": "nosniff",
                 "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; form-action 'self'"}
 
@@ -423,8 +425,9 @@ async def answer(scope, receive=None) -> object:
         if fields is None:
             status, page, location = _page(400, "Not accepted", "Send the form from the page Claude's link opened.")
         else:
-            origin = next((v.decode("latin-1") for k, v in scope.get("headers", []) if k.lower() == b"origin"), "")
-            status, page, location = await run_in_threadpool(personal_login.submit, fields, origin)
+            sent = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+            status, page, location = await run_in_threadpool(personal_login.submit, fields, sent.get("origin", ""),
+                                                             sent.get("sec-fetch-site", ""))
         return HTMLResponse(page, status_code=status, headers=PAGE_HEADERS)
     if method not in ("GET", "HEAD"):
         return Response(status_code=405, headers={"Allow": "GET", **PAGE_HEADERS})

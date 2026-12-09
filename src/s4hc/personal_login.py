@@ -178,7 +178,7 @@ def form(email: str, tenant, error: str = "") -> tuple[int, str, None]:
     return 200, page, None
 
 
-def submit(fields: dict, origin: str) -> tuple[int, str, str | None]:
+def submit(fields: dict, origin: str, fetch_site: str = "") -> tuple[int, str, str | None]:
     """The form's POST. Every answer is a page; the password never appears in one, or in a log."""
     from . import person_signin, tenants
 
@@ -187,7 +187,11 @@ def submit(fields: dict, origin: str) -> tuple[int, str, str | None]:
     except S4HCError:
         return person_signin._page(500, "Signing in isn't available", "Tell the connector's admins: set "
                                    "S4HC_PUBLIC_URL.")
-    if origin.rstrip("/") != re.sub(r"^(https?://[^/]+).*$", r"\1", own):
+    # The browser says where the POST came from: its Origin, or (when a page's referrer policy made that "null")
+    # Sec-Fetch-Site, a header no page script can set.
+    same = origin.rstrip("/") == re.sub(r"^(https?://[^/]+).*$", r"\1", own) or (
+        origin in ("", "null") and fetch_site == "same-origin")
+    if not same:
         return person_signin._page(403, "Not accepted", "This form only works on the page Claude's link opened.")
     d = person_signin._open(str(fields.get("state") or ""), "pw", person_signin.STATE_TTL)
     if d is None or person_signin._is_used(str(d.get("n"))):

@@ -135,9 +135,9 @@ def the_form(xsuaa, email="pat@example.com", opened_by=None):
     return client, page
 
 
-def post(client, state, user=PAT_USER, pw=PAT_PW, origin=ORIGIN):
-    return client.post("/signin/password", data={"state": state, "user": user, "password": pw},
-                       headers={"Origin": origin})
+def post(client, state, user=PAT_USER, pw=PAT_PW, origin=ORIGIN, fetch_site=None):
+    headers = {"Origin": origin, **({"Sec-Fetch-Site": fetch_site} if fetch_site else {})}
+    return client.post("/signin/password", data={"state": state, "user": user, "password": pw}, headers=headers)
 
 
 def sign_in(xsuaa):
@@ -185,10 +185,17 @@ def test_a_wrong_password_keeps_nothing_and_the_state_works_once(sap):
     assert right.status_code == 200 and personal_login.has_login("pat@example.com", tdd())
 
 
-@pytest.mark.parametrize("origin", ["https://evil.example.com", ""])
-def test_a_post_from_elsewhere_is_refused(sap, origin):
+def test_a_browser_that_sends_origin_null_from_the_same_page_gets_in(sap):
     client, page = the_form(sap[0])
-    assert post(client, _state(page.text), origin=origin).status_code == 403
+    assert post(client, _state(page.text), origin="null", fetch_site="same-origin").status_code == 200
+    assert personal_login.has_login("pat@example.com", tdd())
+
+
+@pytest.mark.parametrize("origin,fetch_site", [("https://evil.example.com", None), ("", None), ("null", None),
+                                               ("null", "cross-site"), ("https://evil.example.com", "same-origin")])
+def test_a_post_from_elsewhere_is_refused(sap, origin, fetch_site):
+    client, page = the_form(sap[0])
+    assert post(client, _state(page.text), origin=origin, fetch_site=fetch_site).status_code == 403
     assert not personal_login.has_login("pat@example.com", tdd()) and sap[1].sent == []
 
 

@@ -336,7 +336,7 @@ def test_someone_taken_off_the_client_meanwhile(servers, monkeypatch):
 def test_the_pages_are_not_kept_framed_or_referred(servers):
     client, link = sign_in(servers)
     for r in (client.get(_path(link)), client.get("/signin/callback")):
-        assert r.headers["cache-control"] == "no-store" and r.headers["referrer-policy"] == "no-referrer"
+        assert r.headers["cache-control"] == "no-store" and r.headers["referrer-policy"] == "same-origin"
         assert "default-src 'none'" in r.headers["content-security-policy"] and r.headers["x-frame-options"] == "DENY"
     assert client.post("/signin/callback").status_code == 405
     assert client.get("/signin/elsewhere").status_code == 404
