@@ -7,6 +7,7 @@ read tools included, is GET only. Three gates, all off by default, and all must 
 2. The client: S4HC_TENANT_<NAME>_ABAP_WRITES=true. Set it on DEV systems only.
 3. The person: on the Claude connector, the developer's own SAP user (USER_DESTINATION, principal propagation),
    so SAP's own authorizations (S_DEVELOP, S_TRANSPRT, the package) decide, and SAP records who changed what.
+   Or PERSONAL_LOGIN: the person's own SAP user and password over the destination's route (personal_login.py).
 
 Gates 2 and 3 hold in every deployment shape, not only on the connector: without a chosen client that has
 ABAP_WRITES and a propagated developer token, nothing writes (a communication user, a shared destination or
@@ -149,11 +150,12 @@ class _AdtSession:
 
 def _writer_client(ctx: Context | None):
     """The developer's own propagated client, in every deployment shape (module docstring, gate 3)."""
-    if abap.resolve_connection(ctx).source != "tenant_propagated":
+    if abap.resolve_connection(ctx).source not in ("tenant_propagated", "tenant_personal"):
         chosen = tenants.current()
         name = chosen.name if chosen else "this client"
         raise S4HCError(f'ABAP changes on "{name}" need your own SAP user: the client must be set up with '
-                        "S4HC_TENANT_<NAME>_USER_DESTINATION, and the call must come through the connector.",
+                        "S4HC_TENANT_<NAME>_USER_DESTINATION or PERSONAL_LOGIN, and the call must come through the "
+                        "connector.",
                         "UNAUTHORIZED_SCOPE")
     return abap.get_client(ctx)
 

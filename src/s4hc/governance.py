@@ -27,7 +27,7 @@ from fastmcp.server.middleware import Middleware, MiddlewareContext
 from fastmcp.tools.base import ToolResult
 from mcp.types import TextContent
 
-from . import connector, person_signin, tenants
+from . import connector, person_signin, personal_login, tenants
 from .client import S4HCError, validate_id
 
 log = logging.getLogger("s4hc-mcp.audit")
@@ -300,8 +300,10 @@ class AuditAndRateLimitMiddleware(Middleware):
             if not allowed:
                 outcome = "rate_limited"
                 raise S4HCError("Rate limit exceeded for this connection; retry in a minute", "SAP_RATE_LIMITED")
-            if chosen is not None and chosen.signin and sap == "person" \
-                    and await anyio.to_thread.run_sync(person_signin.token_for, email, chosen) is None:
+            if chosen is not None and sap == "person" and email and (
+                    (chosen.personal_login and not personal_login.has_login(email, chosen))
+                    or (chosen.signin and await anyio.to_thread.run_sync(person_signin.token_for, email, chosen)
+                        is None)):
                 # Not signed in to this client's S/4HANA yet: answered with their own link, nothing reaches SAP.
                 answer = person_signin.needed(email, chosen)
                 outcome = "sign_in_needed"

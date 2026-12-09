@@ -35,6 +35,9 @@ the host and any credential):
     S4HC_TENANT_<NAME>_ABAP_SHARED_READS=true  the ABAP read tools may use this client's DESTINATION (one shared
                                       SAP user, as CodeGenie's SAP_BACKEND). Reads only: changes still need
                                       USER_DESTINATION. SAP then sees the shared user; the audit line names the person.
+    S4HC_TENANT_<NAME>_PERSONAL_LOGIN=true  with DESTINATION: every call runs as each person's own SAP user, which
+                                      they type once on a one-time page (personal_login.py); the destination is
+                                      only the route (host, Cloud Connector, sap-client), its own user is never sent.
 
 <NAME> is the client's short name, as in CALM_MCP (S4HC_TENANT_BAUER_AFS_* is "bauer_afs").
 A field is never filled from another client or from the server's own S4HC_* settings.
@@ -122,6 +125,7 @@ class Tenant:
     user_destination: str = ""  # a BTP destination that propagates each person's sign-in
     abap_writes: bool = False  # the ABAP tools may change objects here (a DEV system)
     abap_shared_reads: bool = False  # the ABAP read tools may use the shared DESTINATION user
+    personal_login: bool = False  # each person's own SAP user and password over the DESTINATION's route
 
     @property
     def signin(self) -> bool:
@@ -130,7 +134,7 @@ class Tenant:
     @property
     def per_person(self) -> bool:
         """SAP sees each person, not one shared user (for the services the person's identity reaches)."""
-        return self.signin or bool(self.user_destination)
+        return self.signin or bool(self.user_destination) or self.personal_login
 
 
 class TenantChoiceNeeded(S4HCError):
@@ -216,6 +220,9 @@ def configured() -> dict[str, Tenant]:
         for var, value in (("DESTINATION", dest), ("USER_DESTINATION", user_dest)):
             if value and not _DEST_NAME.match(value):
                 missing.append(f"{prefix}{var} (a BTP destination's name: letters, digits, _ and - only)")
+        personal = get("PERSONAL_LOGIN").lower() == "true"
+        if personal and not dest:
+            missing.append(f"{prefix}DESTINATION (PERSONAL_LOGIN needs the destination that routes to the system)")
         own_file = access_files.parse_path(get("ACCESS_FILE"))
         signin: dict = {}
         base = ""
@@ -244,7 +251,7 @@ def configured() -> dict[str, Tenant]:
             company_codes=get("ALLOWED_COMPANY_CODES"), cost_centers=get("ALLOWED_COST_CENTERS"),
             missing=tuple(missing), destination=dest, user_destination=user_dest,
             abap_writes=get("ABAP_WRITES").lower() == "true",
-            abap_shared_reads=get("ABAP_SHARED_READS").lower() == "true", **signin)
+            abap_shared_reads=get("ABAP_SHARED_READS").lower() == "true", personal_login=personal, **signin)
     return out
 
 

@@ -52,7 +52,7 @@ MAX_SIGNINS = 4096
 CALLBACK = "/signin/callback"
 PAGE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
                 "X-Content-Type-Options": "nosniff",
-                "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'"}
+                "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; form-action 'self'"}
 
 _BOX = Fernet(Fernet.generate_key())  # seals links and sign-ins in progress; this process only
 _KEY = secrets.token_bytes(32)  # keys the store, so a key never reveals the person
@@ -219,6 +219,16 @@ def _use(nonce: str) -> bool:
 def needed(email: str, tenant) -> dict:
     """The answer to a tool call by someone not signed in to the client yet: a link only they can complete."""
     link = f"{mcp_base()}/signin/start/{_seal('link', e=email, t=tenant.name, n=secrets.token_urlsafe(16))}"
+    if getattr(tenant, "personal_login", False):
+        return {
+            "status": "sign_in_needed",
+            "Tenant": tenant.name,
+            "Sign In Link": link,
+            "message": (f"{tenant.name}'s SAP is used with each person's own SAP user. Give the user this link: "
+                        f"they enter their SAP user and password on that page (it works for {LINK_TTL // 60} "
+                        "minutes, once, and only for them), then call again with the same tenant. Don't open it "
+                        "yourself, and never ask for their SAP password in the chat."),
+        }
     return {
         "status": "sign_in_needed",
         "Tenant": tenant.name,
@@ -236,7 +246,7 @@ def _tenant(name):
     from . import tenants
 
     t = tenants.configured().get(str(name or ""))
-    return t if t is not None and t.signin_client_id and not t.missing else None
+    return t if t is not None and (t.signin_client_id or t.personal_login) and not t.missing else None
 
 
 def _verifier() -> tuple[str, str]:
@@ -334,6 +344,9 @@ def _checked_person(d: dict, params: dict) -> tuple[int, str, str | None]:
         return _page(403, "Access not granted", f"You may not use {t.name}'s SAP S/4HANA Cloud on this connector.")
     if not _use(str(d["n"])):
         return _page(400, *_EXPIRED)
+    if t.personal_login:  # the person's own SAP user and password, on a form only they reached
+        from . import personal_login
+        return personal_login.form(d["e"], t)
     verifier, challenge = _verifier()
     state = _seal("sap", e=d["e"], t=t.name, n=secrets.token_urlsafe(16), v=verifier, r=d["r"])
     return _redirect(t.signin_authorize_url + "?" + urlencode({
@@ -375,14 +388,46 @@ def _signed_in_to_sap(d: dict, params: dict) -> tuple[int, str, str | None]:
                  "You are signed in with your own SAP account. Go back to Claude and ask again.")
 
 
-async def answer(scope) -> object:
+async def _form_body(scope, receive, limit: int) -> dict | None:
+    """A small url-encoded form body, or None (wrong type, too large)."""
+    headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+    if headers.get("content-type", "").split(";")[0].strip() != "application/x-www-form-urlencoded":
+        return None
+    body = b""
+    while True:
+        message = await receive()
+        body += message.get("body", b"")
+        if len(body) > limit:
+            return None
+        if not message.get("more_body"):
+            break
+    return {k: v[0] for k, v in parse_qs(body.decode("utf-8", "replace"), max_num_fields=8).items() if v}
+
+
+async def answer(scope, receive=None) -> object:
     """The ASGI answer for /signin/*, served by the connector's gate (connector.py)."""
     from starlette.concurrency import run_in_threadpool
     from starlette.responses import HTMLResponse, RedirectResponse, Response
 
-    if scope.get("method") not in ("GET", "HEAD"):
-        return Response(status_code=405, headers={"Allow": "GET", **PAGE_HEADERS})
+    from . import personal_login
+
     path = scope.get("path", "")
+    method = scope.get("method")
+    if path.rstrip("/") == personal_login.FORM_PATH:
+        if method != "POST" or receive is None:
+            return Response(status_code=405, headers={"Allow": "POST", **PAGE_HEADERS})
+        try:
+            fields = await _form_body(scope, receive, personal_login.MAX_FORM_BYTES)
+        except ValueError:
+            fields = None
+        if fields is None:
+            status, page, location = _page(400, "Not accepted", "Send the form from the page Claude's link opened.")
+        else:
+            origin = next((v.decode("latin-1") for k, v in scope.get("headers", []) if k.lower() == b"origin"), "")
+            status, page, location = await run_in_threadpool(personal_login.submit, fields, origin)
+        return HTMLResponse(page, status_code=status, headers=PAGE_HEADERS)
+    if method not in ("GET", "HEAD"):
+        return Response(status_code=405, headers={"Allow": "GET", **PAGE_HEADERS})
     if path.startswith("/signin/start/"):
         status, page, location = await run_in_threadpool(start, path[len("/signin/start/"):])
     elif path.rstrip("/") == CALLBACK:

@@ -249,14 +249,14 @@ class ConnectorAuthMiddleware:
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] == "http":
-            response = await self._answer(scope)
+            response = await self._answer(scope, receive)
             if response is not None:
                 await response(scope, receive, send)
                 return
         await self.app(scope, receive, send)
 
     @staticmethod
-    async def _answer(scope):
+    async def _answer(scope, receive=None):
         from starlette.concurrency import run_in_threadpool
         from starlette.responses import JSONResponse
 
@@ -267,7 +267,7 @@ class ConnectorAuthMiddleware:
             return JSONResponse(metadata(public_mcp_url(headers), own), headers={"Cache-Control": "no-store"})
         if path.startswith("/signin/"):  # a person signing in to a client's S/4HANA, in their browser
             from . import person_signin
-            return await person_signin.answer(scope)
+            return await person_signin.answer(scope, receive)
         if path.rstrip("/") != "/mcp" or scope.get("method") == "OPTIONS":
             return None
         token = bearer(headers)

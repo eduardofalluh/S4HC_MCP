@@ -86,17 +86,20 @@ class Connection:
     password: str | None
     cert: str | tuple[str, str] | None
     source: str  # header | env | oauth2 | destination | principal_propagation | user_token | tenant | tenant_person
-    #               | tenant_destination | tenant_propagated
+    #               | tenant_destination | tenant_propagated | tenant_personal
     identity: str = ""  # non-secret identity, for sources whose credential is a token
     tenant: str = ""  # the client (tenants.py) whose communication user this is
     headers: Callable[[], dict[str, str]] | None = field(default=None, compare=False, repr=False)
     target: Callable[[], Any] | None = field(default=None, compare=False, repr=False)
     person_auth: Callable[[], Any] | None = field(default=None, compare=False, repr=False)  # builds a PersonAuth
+    login: Callable[[], dict[str, str]] | None = field(default=None, compare=False, repr=False)  # replaces the
+    # destination's own credential with the person's (personal_login.py)
+    on_unauthorized: Callable[[], None] | None = field(default=None, compare=False, repr=False)
 
     @property
     def per_call(self) -> bool:
         """Credentials bound to one signed-in user's current token: never cached."""
-        return self.source in ("principal_propagation", "user_token", "tenant_propagated")
+        return self.source in ("principal_propagation", "user_token", "tenant_propagated", "tenant_personal")
 
     @property
     def fingerprint(self) -> str:
@@ -257,6 +260,8 @@ def _tenant_connection(ctx: Context | None, chosen: tenants.Tenant | None) -> Co
         raise S4HCError("No client's SAP S/4HANA Cloud was chosen for this call: pass tenant", "NO_TENANT")
     if chosen.user_destination:
         return _propagated_connection(chosen)
+    if chosen.personal_login:
+        return _personal_connection(chosen)
     if chosen.destination:
         from . import sap_auth
         dest = chosen.destination
@@ -283,6 +288,22 @@ def _propagated_connection(chosen: tenants.Tenant) -> Connection:
                       tenant=chosen.name, target=lambda: sap_auth.destination_service().resolve(dest, user_jwt=token))
 
 
+def _personal_connection(chosen: tenants.Tenant) -> Connection:
+    """A client used with each person's own SAP user and password (personal_login.py): the destination is only
+    the route, its own credential is replaced on every request. No person or no login, no call."""
+    from . import personal_login, sap_auth
+
+    email = tenants.PERSON.get()
+    if not (connector.on() and email):
+        raise S4HCError(f'The SAP of "{chosen.name}" is used with each person\'s own SAP user: sign in to the SAP '
+                        "S/4HANA Cloud connector. Nothing falls back to a shared SAP user.", "UNAUTHORIZED_SCOPE")
+    dest = chosen.destination
+    return Connection("", None, None, None, "tenant_personal", identity=f"{chosen.name}|{dest}|{email}",
+                      tenant=chosen.name, target=lambda: sap_auth.destination_service().resolve(dest),
+                      login=lambda: personal_login.basic_header(email, chosen),
+                      on_unauthorized=lambda: personal_login.forget(email, chosen.name))
+
+
 def _person_connection(chosen: tenants.Tenant) -> Connection:
     """A client whose people sign in to its S/4HANA themselves (person_signin.py): the person's own sign-in for
     the services it reaches, the client's communication user for the others. Never another person's."""
@@ -301,7 +322,8 @@ def _person_connection(chosen: tenants.Tenant) -> Connection:
                           chosen.password, lambda: person_signin.forget(email, chosen.name), chosen.name))
 
 
-def _target_headers(resolver: Callable[[], Any], base_url: str, proxy_url: str | None) -> Callable[[], dict[str, str]]:
+def _target_headers(resolver: Callable[[], Any], base_url: str, proxy_url: str | None,
+                    login: Callable[[], dict[str, str]] | None = None) -> Callable[[], dict[str, str]]:
     """Credentials of the current destination lookup, on every request, so a rotated
     password or token is picked up. A destination that now points at another host or
     proxy fails the request instead of sending its credential to the old one."""
@@ -309,6 +331,9 @@ def _target_headers(resolver: Callable[[], Any], base_url: str, proxy_url: str |
         t = resolver()
         if (t.base_url, t.proxy_url) != (base_url, proxy_url):
             raise S4HCError("The BTP destination's URL or proxy changed during this call; retry", "SAP_UNAVAILABLE")
+        if login is not None:  # the person's own SAP user: the destination's credential is never sent
+            from .personal_login import route_headers
+            return {**route_headers(t), **login()}
         h = dict(t.headers)
         if t.basic and "Authorization" not in h:
             h["Authorization"] = "Basic " + base64.b64encode(f"{t.basic[0]}:{t.basic[1]}".encode()).decode()
@@ -325,8 +350,10 @@ def build_client(conn: Connection, *, timeout: int = 60, retries: int = 3,
                           on_verified=on_verified)
     if conn.target is not None:
         first = conn.target()
-        return S4HCClient(first.base_url, auth_headers=_target_headers(conn.target, first.base_url, first.proxy_url),
-                          proxy_url=first.proxy_url, timeout=timeout, retries=retries, on_verified=on_verified)
+        return S4HCClient(first.base_url,
+                          auth_headers=_target_headers(conn.target, first.base_url, first.proxy_url, conn.login),
+                          proxy_url=first.proxy_url, timeout=timeout, retries=retries, on_verified=on_verified,
+                          on_unauthorized=conn.on_unauthorized)
     return S4HCClient(conn.base_url, user=conn.user, password=conn.password, cert=conn.cert,
                       auth_headers=conn.headers, timeout=timeout, retries=retries, on_verified=on_verified)
 
@@ -396,7 +423,7 @@ def rate_limit_key(ctx: Context | None = None) -> tuple[str, bool]:
         key = hmac.new(_FINGERPRINT_KEY, f"{key}\0{subject}".encode(), hashlib.sha256).hexdigest()[:32]
     # Server-configured identities, and users whose token this server verified itself.
     if conn.source in ("env", "oauth2", "destination", "principal_propagation", "tenant", "tenant_person",
-                       "tenant_destination", "tenant_propagated"):
+                       "tenant_destination", "tenant_propagated", "tenant_personal"):
         return key, True
     with _lock:
         return key, conn.fingerprint in _verified
@@ -434,12 +461,12 @@ def connection_info(ctx: Context | None = None) -> dict[str, Any]:
     modes = {"header": "header-basic", "oauth2": "oauth2-client-credentials", "destination": "btp-destination",
              "principal_propagation": "principal-propagation", "user_token": "sap-user-token",
              "tenant_person": "person-sign-in", "tenant_destination": "btp-destination",
-             "tenant_propagated": "principal-propagation"}
+             "tenant_propagated": "principal-propagation", "tenant_personal": "own-sap-login"}
     try:
         conn = resolve_connection(ctx)
         if conn.base_url:
             base_url = conn.base_url
-        elif conn.source in ("tenant_destination", "tenant_propagated"):
+        elif conn.source in ("tenant_destination", "tenant_propagated", "tenant_personal"):
             base_url = f"<from BTP destination {conn.identity.split('|')[1]}>"
         else:
             base_url = f"<from BTP destination {_destination_name()}>"
