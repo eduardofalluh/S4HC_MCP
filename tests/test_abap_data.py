@@ -44,6 +44,20 @@ def test_sql_returns_rows(preview):
     assert out["rows"] == [{"MANDT": "000", "MTEXT": "SAP & Co"}, {"MANDT": "100", "MTEXT": ""}]
 
 
+def test_periods_in_literals_and_a_trailing_one_are_fine(preview):
+    with as_person():
+        ad.execute_sql(kit.signed_in(), "SELECT * FROM t000 WHERE mtext = 'a. b' AND x = 1.5.")
+    assert preview.calls[-1]["data"] == b"SELECT * FROM t000 WHERE mtext = 'a. b' AND x = 1.5"
+
+
+def test_never_through_a_shared_user(preview, monkeypatch):
+    monkeypatch.setenv("S4HC_TENANT_SHARED_ABAP_SHARED_READS", "true")
+    monkeypatch.setenv("S4HC_TENANT_SHARED_ABAP_DATA_PREVIEW", "true")
+    with as_person("shared"), pytest.raises(S4HCError, match="UNAUTHORIZED_SCOPE"):
+        ad.table_contents(kit.signed_in(), "T000")
+    assert preview.calls == []
+
+
 def test_table_contents(preview):
     with as_person():
         out = ad.table_contents(kit.signed_in(), "t000")
@@ -58,7 +72,9 @@ def test_off_unless_the_client_switches_it_on(adt):  # noqa: F811
 
 
 @pytest.mark.parametrize("sql", ["", "DELETE FROM t000", "WITH +a AS ( SELECT * FROM t000 ) SELECT * FROM +a",
-                                 "SELECT * FROM t000; SELECT * FROM usr02", "SELECT " + "x" * 10_001])
+                                 "SELECT * FROM t000; SELECT * FROM usr02", "SELECT " + "x" * 10_001,
+                                 "SELECT SINGLE mandt FROM t000 INTO @DATA(x). DELETE FROM t000.",
+                                 "SELECT a FROM t000 WHERE b = c.DELETE FROM t000"])
 def test_only_one_select(preview, sql):
     with as_person(), pytest.raises(S4HCError, match="INVALID_SCOPE"):
         ad.execute_sql(kit.signed_in(), sql)

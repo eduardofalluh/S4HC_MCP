@@ -18,7 +18,7 @@ from .. import tenants
 from ..client import S4HCError
 from ..tenants import TenantArg
 from . import abap
-from .abap_analysis import _session
+from .abap_write import _AdtSession, _writer_client
 
 MAX_ROWS = 5000
 MAX_SQL = 10_000
@@ -40,6 +40,14 @@ def _allowed() -> None:
                         "UNAUTHORIZED_SCOPE")
 
 
+def _session(ctx: Context | None) -> _AdtSession:
+    """Business data only as the person themselves: never a client's shared destination user."""
+    s = _AdtSession(_writer_client(ctx))
+    s.action = "check"
+    s.open()
+    return s
+
+
 def _rows(xml: str, limit: int) -> tuple[list[str], list[dict[str, str]]]:
     names, columns = [], []
     for block in _COLUMN.findall(xml or ""):
@@ -57,8 +65,12 @@ def _limit(max_rows: int) -> int:
 
 def execute_sql(ctx, sql: str, max_rows: int = 250) -> dict[str, Any]:
     _allowed()
-    q = str(sql or "").strip().rstrip(".")
-    if not q or len(q) > MAX_SQL or not _SELECT.match(q) or _WITH.match(q) or ";" in q:
+    q = str(sql or "").strip()
+    q = q[:-1].rstrip() if q.endswith(".") else q
+    # One statement: no ';' and no '.' outside quoted literals (ABAP ends a statement with a period).
+    outside = re.sub(r"'(?:[^']|'')*'|`(?:[^`]|``)*`", "", q)
+    if not q or len(q) > MAX_SQL or not _SELECT.match(q) or _WITH.match(q) or re.search(r"[;.]", re.sub(
+            r"(?<![\w.])\d+\.\d+(?![\w.])", "", outside)):
         raise S4HCError(f"sql must be one ABAP SQL SELECT statement (no WITH, no ';'), at most {MAX_SQL} characters",
                         "INVALID_SCOPE")
     limit = _limit(max_rows)
