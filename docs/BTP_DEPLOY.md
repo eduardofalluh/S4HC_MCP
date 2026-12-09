@@ -182,7 +182,7 @@ of them can run as each person.
 With a shared user, SAP can't tell people apart: the list (or access file) and `ALLOWED_COMPANY_CODES` are then
 the only separation. With `USER_DESTINATION` nothing ever falls back to a shared user.
 
-## ABAP development tools (a second connector, read-only for now)
+## ABAP development tools (a second connector)
 
 The same code can serve ABAP Development Tools (ADT) instead of, or next to, the finance tools: set
 `S4HC_TOOLSETS` = `abap` (or `finance,abap`; default `finance`). Phase 1 is read-only: `abap_search_objects`,
@@ -199,6 +199,14 @@ views, behavior and service definitions, metadata extensions, access controls, t
   `/sap/bc/adt`, and each developer needs ADT authorizations (`S_DEVELOP` display, `S_ADT_RES`, `S_RFC` for ADT).
 - **Public cloud** (S/4HANA Cloud Public Edition) is not supported yet: ADT there accepts only a developer's own
   login on the development tenant, and a hosted route for it is unproven.
+- **Changing code (phase 2), off by default.** Two tools change a client's system: `abap_update_source` (lock,
+  save the source, unlock, then activate) and `abap_activate`. They exist only when the app sets
+  `S4HC_ABAP_WRITES=true`, and they open only a client that has both `USER_DESTINATION` and
+  `S4HC_TENANT_<NAME>_ABAP_WRITES=true`, on any deployment, not only the connector (a communication user, a shared
+  destination or header credentials never write). Set it on development systems only, never on QAS or production. SAP
+  still decides: the developer needs `S_DEVELOP` change authorization, and a transportable object goes on the
+  transport its lock names (a different `transport` argument is refused, nothing saved). Creating objects and
+  transports is not there yet. The audit line names the object and transport, never the source.
 - Not verified live yet.
 
 ## Day to day
