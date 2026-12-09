@@ -231,7 +231,7 @@ def test_removing_a_client(cf):
     fields = ("BASE_URL", "USER", "PASSWORD", "ALLOWED_USERS", "ACCESS_FILE", "ALLOWED_COMPANY_CODES",
               "ALLOWED_COST_CENTERS", "LEDGER", "LANGUAGE", "CONTROLLING_AREA", "SIGNIN_CLIENT_ID", "SIGNIN_SCOPES",
               "SIGNIN_AUTHORIZE_URL", "SIGNIN_TOKEN_URL", "DESTINATION",
-              "USER_DESTINATION", "ABAP_WRITES")  # nothing left for a later client
+              "USER_DESTINATION", "ABAP_WRITES", "ABAP_SHARED_READS")  # nothing left for a later client
     assert calls == [f"[unset-env][syntax-s4-mcp][S4HC_TENANT_NHL_{f}]" for f in fields] + [
         "[restart][syntax-s4-mcp][--strategy][rolling]"]
     # every variable the server reads for a client

@@ -197,6 +197,10 @@ views, behavior and service definitions, metadata extensions, access controls, t
   `S4HC_TENANT_<NAME>_USER_DESTINATION` (principal propagation, see "A private cloud (RISE) or on-premise client");
   a communication user or a shared destination is refused. The client's Cloud Connector must also expose
   `/sap/bc/adt`, and each developer needs ADT authorizations (`S_DEVELOP` display, `S_ADT_RES`, `S_RFC` for ADT).
+- **Reads through a shared destination (CodeGenie's pattern), opt-in.** Where the client only has a destination
+  with one technical user (e.g. `SAP_BACKEND` as `ZCODEGENIE`), set `S4HC_TENANT_<NAME>_DESTINATION` to it and
+  `S4HC_TENANT_<NAME>_ABAP_SHARED_READS=true`: search, read source and packages then work for everyone allowed on
+  the client. SAP sees the shared user; the app's audit line names each person. Changes never go through it.
 - **Public cloud** (S/4HANA Cloud Public Edition) is not supported yet: ADT there accepts only a developer's own
   login on the development tenant, and a hosted route for it is unproven.
 - **Changing code (phase 2), off by default.** Two tools change a client's system: `abap_update_source` (lock,

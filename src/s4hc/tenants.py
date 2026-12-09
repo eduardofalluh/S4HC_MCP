@@ -32,6 +32,9 @@ the host and any credential):
     Set exactly one of BASE_URL, DESTINATION or USER_DESTINATION.
     S4HC_TENANT_<NAME>_ABAP_WRITES=true  the ABAP tools may change objects on this client (a DEV system only;
                                       also needs S4HC_ABAP_WRITES=true on the server, see tools/abap_write.py)
+    S4HC_TENANT_<NAME>_ABAP_SHARED_READS=true  the ABAP read tools may use this client's DESTINATION (one shared
+                                      SAP user, as CodeGenie's SAP_BACKEND). Reads only: changes still need
+                                      USER_DESTINATION. SAP then sees the shared user; the audit line names the person.
 
 <NAME> is the client's short name, as in CALM_MCP (S4HC_TENANT_BAUER_AFS_* is "bauer_afs").
 A field is never filled from another client or from the server's own S4HC_* settings.
@@ -118,6 +121,7 @@ class Tenant:
     destination: str = ""  # a BTP destination with one SAP user for everyone (private cloud / on-premise)
     user_destination: str = ""  # a BTP destination that propagates each person's sign-in
     abap_writes: bool = False  # the ABAP tools may change objects here (a DEV system)
+    abap_shared_reads: bool = False  # the ABAP read tools may use the shared DESTINATION user
 
     @property
     def signin(self) -> bool:
@@ -239,7 +243,8 @@ def configured() -> dict[str, Tenant]:
             ledger=get("LEDGER"), language=get("LANGUAGE"), controlling_area=get("CONTROLLING_AREA"),
             company_codes=get("ALLOWED_COMPANY_CODES"), cost_centers=get("ALLOWED_COST_CENTERS"),
             missing=tuple(missing), destination=dest, user_destination=user_dest,
-            abap_writes=get("ABAP_WRITES").lower() == "true", **signin)
+            abap_writes=get("ABAP_WRITES").lower() == "true",
+            abap_shared_reads=get("ABAP_SHARED_READS").lower() == "true", **signin)
     return out
 
 
