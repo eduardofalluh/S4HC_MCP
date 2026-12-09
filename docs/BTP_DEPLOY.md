@@ -188,7 +188,10 @@ The same code can serve ABAP Development Tools (ADT) instead of, or next to, the
 `S4HC_TOOLSETS` = `abap` (or `finance,abap`; default `finance`). Phase 1 is read-only: `abap_search_objects`,
 `abap_get_source` (classes and their includes, interfaces, programs, includes, function groups and modules, CDS
 views, behavior and service definitions, metadata extensions, access controls, tables, structures) and
-`abap_get_package`.
+`abap_get_package`. Analysis, which changes nothing: `abap_where_used`, `abap_syntax_check` (saved source or new
+source before saving), `abap_run_atc`, `abap_run_unit_tests`, `abap_inactive_objects`, `abap_system_info`,
+`abap_get_metadata` (domains, data elements, message classes, text elements, service bindings, enhancement
+implementations), `abap_list_transports` and `abap_get_transport`.
 
 - **Run it as its own app and connector**, e.g. `syntax-abap-mcp` with its own XSUAA instance and role collection,
   so people who only need finance data don't get the ABAP tools (and later, write access). Same steps as above with

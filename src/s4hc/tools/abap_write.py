@@ -81,6 +81,7 @@ class _AdtSession:
         self.client = client
         self.session = client.session
         self.token = ""
+        self.action = "change"  # "check" for the analysis tools (tools/abap_analysis.py): nothing is saved
 
     def _send(self, method: str, path: str, params=None, data=None, headers=None):
         url = self.client.base_url + path
@@ -99,7 +100,8 @@ class _AdtSession:
             # SAP's own words: a lock held by someone else, a missing authorization, a wrong transport, ...
             hint = (" Your SAP user may lack the authorization (S_DEVELOP, S_TRANSPRT, the package), or someone "
                     "else holds the lock.") if r.status_code == 403 else ""
-            raise S4HCError(f"SAP refused the change ({r.status_code}): {_message(r.text)}.{hint}", "SAP_REFUSED")
+            raise S4HCError(f"SAP refused the {self.action} ({r.status_code}): {_message(r.text)}.{hint}",
+                            "SAP_REFUSED")
         try:
             self.client._raise_for_status(r, url)
         except S4HCError as exc:

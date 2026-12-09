@@ -39,6 +39,7 @@ SCOPE_ARG_KEYS = (
     "dimension", "service", "entity_set",
     # ABAP tools: which object a developer searched for or read (repository names, never source)
     "query", "object_type", "name", "function_group", "include", "package", "transport", "activate",
+    "check_variant", "number", "status",
 )
 
 
