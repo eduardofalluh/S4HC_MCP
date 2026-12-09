@@ -54,7 +54,7 @@ from starlette.middleware import Middleware  # noqa: E402
 from starlette.types import ASGIApp, Receive, Scope, Send  # noqa: E402
 
 from src.s4hc.governance import AuditAndRateLimitMiddleware  # noqa: E402
-from src.s4hc.tools import abap, actuals, analysis, cost_centers, health, master_data, odata_read, plan, postings  # noqa: E402
+from src.s4hc.tools import abap, abap_write, actuals, analysis, cost_centers, health, master_data, odata_read, plan, postings  # noqa: E402
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
@@ -164,6 +164,8 @@ if "finance" in TOOLSETS:
     odata_read.register(mcp)     # describe_service, s4hc_odata_read
 if "abap" in TOOLSETS:
     abap.register(mcp)           # abap_search_objects, abap_get_source, abap_get_package (ADT, read-only)
+    if abap_write.writes_enabled():
+        abap_write.register(mcp)  # abap_update_source, abap_activate: only with S4HC_ABAP_WRITES=true
 
 
 def connection_info_mode() -> str:

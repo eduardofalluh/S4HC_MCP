@@ -30,6 +30,8 @@ the host and any credential):
                                       OAuth2SAMLBearerAssertion / OAuth2UserTokenExchange / OAuth2JWTBearer).
                                       Never falls back to a shared SAP user.
     Set exactly one of BASE_URL, DESTINATION or USER_DESTINATION.
+    S4HC_TENANT_<NAME>_ABAP_WRITES=true  the ABAP tools may change objects on this client (a DEV system only;
+                                      also needs S4HC_ABAP_WRITES=true on the server, see tools/abap_write.py)
 
 <NAME> is the client's short name, as in CALM_MCP (S4HC_TENANT_BAUER_AFS_* is "bauer_afs").
 A field is never filled from another client or from the server's own S4HC_* settings.
@@ -115,6 +117,7 @@ class Tenant:
     person_services: frozenset[str] = frozenset()  # services read with the person's sign-in, by name
     destination: str = ""  # a BTP destination with one SAP user for everyone (private cloud / on-premise)
     user_destination: str = ""  # a BTP destination that propagates each person's sign-in
+    abap_writes: bool = False  # the ABAP tools may change objects here (a DEV system)
 
     @property
     def signin(self) -> bool:
@@ -235,7 +238,8 @@ def configured() -> dict[str, Tenant]:
             own_access_file=bool(own_file),
             ledger=get("LEDGER"), language=get("LANGUAGE"), controlling_area=get("CONTROLLING_AREA"),
             company_codes=get("ALLOWED_COMPANY_CODES"), cost_centers=get("ALLOWED_COST_CENTERS"),
-            missing=tuple(missing), destination=dest, user_destination=user_dest, **signin)
+            missing=tuple(missing), destination=dest, user_destination=user_dest,
+            abap_writes=get("ABAP_WRITES").lower() == "true", **signin)
     return out
 
 
