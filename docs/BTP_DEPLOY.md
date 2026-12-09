@@ -182,6 +182,25 @@ of them can run as each person.
 With a shared user, SAP can't tell people apart: the list (or access file) and `ALLOWED_COMPANY_CODES` are then
 the only separation. With `USER_DESTINATION` nothing ever falls back to a shared user.
 
+## ABAP development tools (a second connector, read-only for now)
+
+The same code can serve ABAP Development Tools (ADT) instead of, or next to, the finance tools: set
+`S4HC_TOOLSETS` = `abap` (or `finance,abap`; default `finance`). Phase 1 is read-only: `abap_search_objects`,
+`abap_get_source` (classes and their includes, interfaces, programs, includes, function groups and modules, CDS
+views, behavior and service definitions, metadata extensions, access controls, tables, structures) and
+`abap_get_package`.
+
+- **Run it as its own app and connector**, e.g. `syntax-abap-mcp` with its own XSUAA instance and role collection,
+  so people who only need finance data don't get the ABAP tools (and later, write access). Same steps as above with
+  another app name, instance name and route; add `S4HC_TOOLSETS: abap` to that app's manifest `env`.
+- **Each developer as their own SAP user, always.** On the connector the ABAP tools only open a client set up with
+  `S4HC_TENANT_<NAME>_USER_DESTINATION` (principal propagation, see "A private cloud (RISE) or on-premise client");
+  a communication user or a shared destination is refused. The client's Cloud Connector must also expose
+  `/sap/bc/adt`, and each developer needs ADT authorizations (`S_DEVELOP` display, `S_ADT_RES`, `S_RFC` for ADT).
+- **Public cloud** (S/4HANA Cloud Public Edition) is not supported yet: ADT there accepts only a developer's own
+  login on the development tenant, and a hosted route for it is unproven.
+- Not verified live yet.
+
 ## Day to day
 
 | Task | How |
