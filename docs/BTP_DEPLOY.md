@@ -226,7 +226,11 @@ implementations), `abap_list_transports` and `abap_get_transport`.
   (programs, includes, classes, interfaces, function groups and modules, CDS views, access controls, metadata
   extensions, behavior and service definitions, tables, structures, message classes, packages; optional first
   source), `abap_edit_source` (replace exact text), `abap_create_transport` and `abap_release_transport` (marked
-  destructive: Claude asks first). Nothing is ever deleted.
+  destructive: Claude asks first). Also `abap_save_domain` and `abap_save_data_element` (create, or replace type,
+  length, fixed values, labels), `abap_save_message_class` (all its messages), `abap_save_text_elements`
+  (symbols, selection texts, list heading), `abap_create_service_binding` and `abap_publish_service_binding`
+  (publish or unpublish), `abap_change_package` and `abap_create_badi_implementation`. Their request formats follow
+  Eclipse ADT; each is checked live on TDD before anyone relies on it. Nothing is ever deleted.
 - **Business data (SQL and table preview), off by default.** `abap_execute_sql` (one ABAP SQL SELECT, up to 5000
   rows) and `abap_table_contents` answer only for a client with `S4HC_TENANT_<NAME>_ABAP_DATA_PREVIEW=true`, as the
   person (SAP's table authorizations apply). Neither SQL nor rows are logged; the audit line names the table.

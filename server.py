@@ -54,7 +54,7 @@ from starlette.middleware import Middleware  # noqa: E402
 from starlette.types import ASGIApp, Receive, Scope, Send  # noqa: E402
 
 from src.s4hc.governance import AuditAndRateLimitMiddleware  # noqa: E402
-from src.s4hc.tools import abap, abap_analysis, abap_create, abap_data, abap_write, actuals, analysis, cost_centers, health, master_data, odata_read, plan, postings  # noqa: E402
+from src.s4hc.tools import abap, abap_analysis, abap_create, abap_data, abap_objects, abap_write, actuals, analysis, cost_centers, health, master_data, odata_read, plan, postings  # noqa: E402
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
@@ -169,6 +169,7 @@ if "abap" in TOOLSETS:
     if abap_write.writes_enabled():
         abap_write.register(mcp)  # abap_update_source, abap_activate: only with S4HC_ABAP_WRITES=true
         abap_create.register(mcp)  # create objects, edit source, create and release transports
+        abap_objects.register(mcp)  # domains, data elements, messages, texts, bindings, package moves, BAdIs
 
 
 def connection_info_mode() -> str:
