@@ -102,6 +102,14 @@ def _locked(s: _AdtSession, uri: str, puts: list[tuple[str, str, str]], transpor
     return used
 
 
+_ERROR = re.compile(r'<SEVERITY>\s*(?:E|ERROR|A|ABORT)\s*</SEVERITY>|\b(?:\w+:)?(?:type|severity)="(?:E|A|error|fatal)"',
+                    re.IGNORECASE)
+
+
+def _errors(xml: str) -> bool:
+    return bool(_ERROR.search(xml or ""))
+
+
 def _done(s: _AdtSession, uri: str, name: str, **out) -> dict[str, Any]:
     return {"name": name, **out, "activation": s.activate([(uri, name)])}
 
@@ -290,9 +298,13 @@ def publish_service_binding(ctx, name: str, odata_version: str = "V4", service_v
     r = s._send("POST", f"{abap.ADT}/businessservices/odata{ov.lower()}/{job}",
                 params={"servicename": n, "serviceversion": sv}, data=body.encode("utf-8"),
                 headers={"Content-Type": "application/xml", "Accept": "application/xml"})
+    # Fail closed: only SAP's own status of success counts, never a missing one.
     sev = re.search(r"<SEVERITY>([^<]*)</SEVERITY>", r.text or "", re.IGNORECASE)
-    ok = not sev or sev.group(1).strip().upper() not in ("ERROR", "E")
-    return {"name": n, "unpublished" if unpublish else "published": ok, "message": _message(r.text)}
+    ok = bool(sev) and sev.group(1).strip().upper() in ("OK", "S", "SUCCESS", "I", "W") and not _errors(r.text)
+    out = {"name": n, "unpublished" if unpublish else "published": ok, "message": _message(r.text)}
+    if not sev:
+        out["note"] = "SAP gave no status for the job: check the binding in ADT before relying on it."
+    return out
 
 
 # ------------------------------------------------------------------ package moves and BAdIs
@@ -322,12 +334,18 @@ def change_package(ctx, object_type: str, name: str, old_package: str, new_packa
     s = _session(ctx)
     preview = s._send("POST", abap.ADT + "/refactorings", params={"step": "preview", "rel": rel},
                       data=body.encode("utf-8"), headers=HDR).text or ""
-    # SAP's preview echoes the refactoring with its checks filled in; execute takes that back. Our own body is
-    # sent only if the preview came back empty.
-    s._send("POST", abap.ADT + "/refactorings", params={"step": "execute"},
-            data=(preview if "genericRefactoring" in preview else body).encode("utf-8"), headers=HDR)
+    # SAP's refactoring framework locks the object and checks the transport itself, and reports what is wrong in
+    # the preview: an error there stops here, before anything moves.
+    if _errors(preview):
+        raise S4HCError(f"SAP refused to move {n}: {_message(preview)}. Nothing was moved.", "SAP_REFUSED")
+    if "genericRefactoring" not in preview:
+        raise S4HCError(f"SAP returned no preview for moving {n}; nothing was moved.", "SAP_REFUSED")
+    # The preview echoes the refactoring with SAP's checks filled in; execute takes it back.
+    done = s._send("POST", abap.ADT + "/refactorings", params={"step": "execute"}, data=preview.encode("utf-8"),
+                   headers=HDR).text or ""
+    moved = not _errors(done)
     return {"object_type": kind, "name": n, "old_package": old, "new_package": new, "transport": tr or None,
-            "moved": True}
+            "moved": moved, **({} if moved else {"message": _message(done)})}
 
 
 def badi_implementation(ctx, enho_name: str, package: str, description: str, enhancement_spot: str, badi_name: str,
@@ -430,14 +448,15 @@ def register(mcp: FastMCP) -> None:
         return service_binding(ctx, name, package, description, service_definition, binding_type, odata_version,
                                transport)
 
-    @mcp.tool(annotations=change)
+    @mcp.tool(annotations=replaces)  # unpublish takes a live service offline
     def abap_publish_service_binding(
         name: Annotated[str, Field(description="Service binding name")],
         odata_version: Annotated[str, Field(description="V2 or V4, as the binding")] = "V4",
         unpublish: Annotated[bool, Field(description="true to unpublish instead")] = False,
         tenant: TenantArg = None, ctx: Context = None,
     ) -> dict[str, Any]:
-        """Publish (or unpublish) a service binding's OData service on the system."""
+        """Publish (or unpublish) a service binding's OData service on the system. Unpublishing takes the
+        service offline: confirm with the user first."""
         return publish_service_binding(ctx, name, odata_version, unpublish=unpublish)
 
     @mcp.tool(annotations=replaces)

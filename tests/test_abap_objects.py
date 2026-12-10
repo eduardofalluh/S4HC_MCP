@@ -196,4 +196,45 @@ def test_registered_tools_and_hints():
                           "abap_save_text_elements", "abap_create_service_binding", "abap_publish_service_binding",
                           "abap_change_package", "abap_create_badi_implementation"}
     assert tools["abap_change_package"].annotations.destructive_hint is True
+    assert tools["abap_publish_service_binding"].annotations.destructive_hint is True
     assert tools["abap_create_badi_implementation"].annotations.destructive_hint is False
+
+
+def test_a_publish_without_a_status_is_not_a_success(fake):
+    fake.publish_answer = ""
+    with as_person():
+        out = ao.publish_service_binding(kit.signed_in(), "ZUI_X")
+    assert out["published"] is False and "no status" in out["note"]
+
+
+def test_change_package_stops_on_a_preview_error(fake):
+    original = fake.request
+
+    def refused(method, url, params=None, data=None, **kw):
+        if (params or {}).get("step") == "preview":
+            fake.calls.append({"method": method, "path": "/refactorings", "params": params, "data": data,
+                               "headers": {}})
+            return FakeResp(200, text='<generic:genericRefactoring><msg type="E"><shortText>'
+                                      "Wrong transport</shortText></msg></generic:genericRefactoring>")
+        return original(method, url, params=params, data=data, **kw)
+
+    fake.request = refused
+    with as_person(), pytest.raises(S4HCError, match="Nothing was moved"):
+        ao.change_package(kit.signed_in(), "CLAS", "ZCL_A", "$TMP", "ZSALES", transport="S4HK900001")
+    assert not any(c["params"].get("step") == "execute" for c in fake.calls)
+
+
+def test_change_package_reports_a_failed_execute(fake):
+    original = fake.request
+
+    def failed(method, url, params=None, data=None, **kw):
+        if (params or {}).get("step") == "execute":
+            fake.calls.append({"method": method, "path": "/refactorings", "params": params, "data": data,
+                               "headers": {}})
+            return FakeResp(200, text='<x><chkrun:checkMessage chkrun:type="E" chkrun:shortText="Locked"/></x>')
+        return original(method, url, params=params, data=data, **kw)
+
+    fake.request = failed
+    with as_person():
+        out = ao.change_package(kit.signed_in(), "CLAS", "ZCL_A", "$TMP", "ZSALES")
+    assert out["moved"] is False
