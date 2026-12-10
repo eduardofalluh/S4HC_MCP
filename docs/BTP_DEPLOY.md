@@ -188,7 +188,10 @@ The same code can serve ABAP Development Tools (ADT) instead of, or next to, the
 `S4HC_TOOLSETS` = `abap` (or `finance,abap`; default `finance`). Phase 1 is read-only: `abap_search_objects`,
 `abap_get_source` (classes and their includes, interfaces, programs, includes, function groups and modules, CDS
 views, behavior and service definitions, metadata extensions, access controls, tables, structures) and
-`abap_get_package`.
+`abap_get_package`. Analysis, which changes nothing: `abap_where_used`, `abap_syntax_check` (saved source or new
+source before saving), `abap_run_atc`, `abap_run_unit_tests`, `abap_inactive_objects`, `abap_system_info`,
+`abap_get_metadata` (domains, data elements, message classes, text elements, service bindings, enhancement
+implementations), `abap_list_transports` and `abap_get_transport`.
 
 - **Run it as its own app and connector**, e.g. `syntax-abap-mcp` with its own XSUAA instance and role collection,
   so people who only need finance data don't get the ABAP tools (and later, write access). Same steps as above with
@@ -218,8 +221,16 @@ views, behavior and service definitions, metadata extensions, access controls, t
   `S4HC_TENANT_<NAME>_ABAP_WRITES=true`, on any deployment, not only the connector (a communication user, a shared
   destination or header credentials never write). Set it on development systems only, never on QAS or production. SAP
   still decides: the developer needs `S_DEVELOP` change authorization, and a transportable object goes on the
-  transport its lock names (a different `transport` argument is refused, nothing saved). Creating objects and
-  transports is not there yet. The audit line names the object and transport, never the source.
+  transport its lock names (a different `transport` argument is refused, nothing saved).
+  The audit line names the object and transport, never the source. With the same gates: `abap_create_object`
+  (programs, includes, classes, interfaces, function groups and modules, CDS views, access controls, metadata
+  extensions, behavior and service definitions, tables, structures, message classes, packages; optional first
+  source), `abap_edit_source` (replace exact text), `abap_create_transport` and `abap_release_transport` (marked
+  destructive: Claude asks first). Nothing is ever deleted.
+- **Business data (SQL and table preview), off by default.** `abap_execute_sql` (one ABAP SQL SELECT, up to 5000
+  rows) and `abap_table_contents` answer only for a client with `S4HC_TENANT_<NAME>_ABAP_DATA_PREVIEW=true`, as the
+  person (SAP's table authorizations apply). Neither SQL nor rows are logged; the audit line names the table.
+- **ABAP Unit** runs the tests' code, so `abap_run_unit_tests` needs the same switches as changes.
 - Not verified live yet.
 
 ## Day to day
