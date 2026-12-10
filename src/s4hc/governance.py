@@ -40,7 +40,7 @@ SCOPE_ARG_KEYS = (
     # ABAP tools: which object a developer searched for or read (repository names, never source)
     "query", "object_type", "name", "function_group", "include", "package", "transport", "activate",
     "check_variant", "number", "status", "replace_all", "table", "max_rows", "program", "old_package",
-    "new_package", "service_definition", "unpublish", "enho_name", "badi_name", "create",
+    "new_package", "service_definition", "unpublish", "enho_name", "badi_name", "create", "related_to",
 )
 
 

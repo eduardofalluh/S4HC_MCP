@@ -191,7 +191,9 @@ views, behavior and service definitions, metadata extensions, access controls, t
 `abap_get_package`. Analysis, which changes nothing: `abap_where_used`, `abap_syntax_check` (saved source or new
 source before saving), `abap_run_atc`, `abap_run_unit_tests`, `abap_inactive_objects`, `abap_system_info`,
 `abap_get_metadata` (domains, data elements, message classes, text elements, service bindings, enhancement
-implementations), `abap_list_transports` and `abap_get_transport`.
+implementations), `abap_list_transports`, `abap_get_transport`, `abap_object_dependencies` (a CDS view's
+data sources and associations, or another object's related objects), `abap_transaction` (its program from TSTC
+only where data preview is on) and `abap_type_info`.
 
 - **Run it as its own app and connector**, e.g. `syntax-abap-mcp` with its own XSUAA instance and role collection,
   so people who only need finance data don't get the ABAP tools (and later, write access). Same steps as above with
